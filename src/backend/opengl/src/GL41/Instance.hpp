@@ -86,6 +86,10 @@ public:
     static void queryCounter(GLuint id, GLenum target);
     static void getQueryObjecti64v(GLuint id, GLenum pname, GLint64* params);
     static void getQueryObjectui64v(GLuint id, GLenum pname, GLuint64* params);
+
+    // Indirect draws are core in GL 4.0+; override the GL21 base (which throws) with the real call.
+    static void drawArraysIndirect(GLenum mode, const void* indirect);
+    static void drawElementsIndirect(GLenum mode, GLenum type, const void* indirect);
 };
 } // namespace snap::rhi::backend::opengl41
 #endif // SNAP_RHI_GL41

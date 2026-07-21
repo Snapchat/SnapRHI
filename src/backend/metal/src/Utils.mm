@@ -321,15 +321,30 @@ snap::rhi::reflection::DescriptorSetInfo buildDescriptorSetInfo(
         const bool isWritable =
             dsInfo.binding < writableResources.size() && writableResources[dsInfo.binding].count(argIdx);
 
-        if (uniform.dataType == MTLDataTypePointer) {
-            BufferDescription bufferDesc = buildBufferDescription(uniform.pointerType);
+        // A descriptor-array binding appears as an MTLDataTypeArray member; unwrap to the element type/length so the
+        // per-type logic below runs identically for scalar and array bindings (descriptorCount = arrayLength or 1).
+        MTLDataType descriptorType = uniform.dataType;
+        uint32_t descriptorCount = 1;
+        MTLPointerType* pointerType = uniform.pointerType;
+        MTLTextureReferenceType* textureReferenceType = uniform.textureReferenceType;
+        if (uniform.dataType == MTLDataTypeArray) {
+            MTLArrayType* arrayType = uniform.arrayType;
+            descriptorType = arrayType.elementType;
+            descriptorCount = static_cast<uint32_t>(arrayType.arrayLength);
+            pointerType = arrayType.elementPointerType;
+            textureReferenceType = arrayType.elementTextureReferenceType;
+        }
 
-            if (uniform.pointerType.access == MTLArgumentAccessReadOnly && !isWritable) {
+        if (descriptorType == MTLDataTypePointer) {
+            BufferDescription bufferDesc = buildBufferDescription(pointerType);
+
+            if (pointerType.access == MTLArgumentAccessReadOnly && !isWritable) {
                 snap::rhi::reflection::UniformBufferInfo info{};
 
                 info.name = uniformName;
                 info.binding = argIdx;
                 info.size = bufferDesc.size;
+                info.descriptorCount = descriptorCount;
                 info.membersInfo = std::move(bufferDesc.members);
 
                 dsInfo.uniformBuffers.push_back(info);
@@ -339,26 +354,28 @@ snap::rhi::reflection::DescriptorSetInfo buildDescriptorSetInfo(
                 info.name = uniformName;
                 info.binding = argIdx;
                 info.size = bufferDesc.size;
+                info.descriptorCount = descriptorCount;
                 info.membersInfo = std::move(bufferDesc.members);
 
                 dsInfo.storageBuffers.push_back(info);
             }
-        } else if (uniform.dataType == MTLDataTypeSampler) {
+        } else if (descriptorType == MTLDataTypeSampler) {
             snap::rhi::reflection::SamplerInfo info{};
 
             info.name = uniformName;
             info.binding = argIdx;
             info.type = snap::rhi::reflection::SamplerType::Undefined;
+            info.descriptorCount = descriptorCount;
 
             dsInfo.samplers.push_back(info);
-        } else if (uniform.dataType == MTLDataTypeTexture) {
-            if (uniform.textureReferenceType.access == MTLArgumentAccessReadOnly && !isWritable) {
+        } else if (descriptorType == MTLDataTypeTexture) {
+            if (textureReferenceType.access == MTLArgumentAccessReadOnly && !isWritable) {
                 snap::rhi::reflection::SampledTextureInfo info{};
 
                 info.name = uniformName;
                 info.binding = argIdx;
-                info.type =
-                    snap::rhi::backend::metal::convertToReflectionTexType(uniform.textureReferenceType.textureType);
+                info.type = snap::rhi::backend::metal::convertToReflectionTexType(textureReferenceType.textureType);
+                info.descriptorCount = descriptorCount;
 
                 dsInfo.sampledTextures.push_back(info);
             } else {
@@ -366,9 +383,9 @@ snap::rhi::reflection::DescriptorSetInfo buildDescriptorSetInfo(
 
                 info.name = uniformName;
                 info.binding = argIdx;
-                info.type =
-                    snap::rhi::backend::metal::convertToReflectionTexType(uniform.textureReferenceType.textureType);
-                info.access = snap::rhi::backend::metal::convertToImageAccess(uniform.textureReferenceType.access);
+                info.type = snap::rhi::backend::metal::convertToReflectionTexType(textureReferenceType.textureType);
+                info.access = snap::rhi::backend::metal::convertToImageAccess(textureReferenceType.access);
+                info.descriptorCount = descriptorCount;
 
                 dsInfo.storageTextures.push_back(info);
             }
@@ -486,7 +503,8 @@ std::vector<std::unordered_set<uint32_t>> prepareWritableResourcesIds(const snap
 
         for (const auto& descriptorInfo : dsInfo->bindings) {
             if (descriptorInfo.descriptorType == snap::rhi::DescriptorType::StorageTexture ||
-                descriptorInfo.descriptorType == snap::rhi::DescriptorType::StorageBuffer) {
+                descriptorInfo.descriptorType == snap::rhi::DescriptorType::StorageBuffer ||
+                descriptorInfo.descriptorType == snap::rhi::DescriptorType::StorageBufferDynamic) {
                 dsWritableResources.insert(descriptorInfo.binding);
             }
         }
@@ -524,11 +542,13 @@ std::vector<snap::rhi::reflection::DescriptorSetInfo> buildReflection(const snap
                     dsResources.sampledTextures.push_back({.binding = descriptorInfo.binding});
                 } break;
 
-                case snap::rhi::DescriptorType::StorageBuffer: {
+                case snap::rhi::DescriptorType::StorageBuffer:
+                case snap::rhi::DescriptorType::StorageBufferDynamic: {
                     dsResources.storageBuffers.push_back({.binding = descriptorInfo.binding});
                 } break;
 
-                case snap::rhi::DescriptorType::UniformBuffer: {
+                case snap::rhi::DescriptorType::UniformBuffer:
+                case snap::rhi::DescriptorType::UniformBufferDynamic: {
                     dsResources.uniformBuffers.push_back({.binding = descriptorInfo.binding});
                 } break;
 
@@ -722,20 +742,21 @@ void fillVertexDescriptor(MTLRenderPipelineDescriptor* pipelineDescriptor,
 
     const auto& vertexInputState = info.vertexInputState;
 
-    assert(info.mtlRenderPipelineInfo != std::nullopt);
-    const auto& mtlRenderPipelineInfo = *info.mtlRenderPipelineInfo;
-    for (uint32_t i = 0; i < vertexInputState.attributesCount; ++i) {
+    assert(info.pipelineLayout != nullptr);
+    const auto& mtlLayoutInfo = info.pipelineLayout->getCreateInfo().mtlPipelineLayoutInfo;
+    const uint32_t vertexBufferBindingBase = mtlLayoutInfo ?
+                                                 mtlLayoutInfo->vertexBufferBindingBase :
+                                                 snap::rhi::metal::PipelineLayoutInfo::DefaultVertexBufferBindingBase;
+    for (uint32_t i = 0; i < vertexInputState.attributeDescription.size(); ++i) {
         const auto& attribInfo = vertexInputState.attributeDescription[i];
 
-        vertexDescriptor.attributes[attribInfo.location].bufferIndex =
-            mtlRenderPipelineInfo.vertexBufferBindingBase + attribInfo.binding;
+        vertexDescriptor.attributes[attribInfo.location].bufferIndex = vertexBufferBindingBase + attribInfo.binding;
         vertexDescriptor.attributes[attribInfo.location].offset = attribInfo.offset;
         vertexDescriptor.attributes[attribInfo.location].format = convertToMtlVertexFormat(attribInfo.format);
     }
 
-    for (uint32_t i = 0; i < vertexInputState.bindingsCount; ++i) {
-        const uint32_t binding =
-            mtlRenderPipelineInfo.vertexBufferBindingBase + vertexInputState.bindingDescription[i].binding;
+    for (uint32_t i = 0; i < vertexInputState.bindingDescription.size(); ++i) {
+        const uint32_t binding = vertexBufferBindingBase + vertexInputState.bindingDescription[i].binding;
 
         if (vertexInputState.bindingDescription[i].stride == snap::rhi::Undefined) {
             snap::rhi::common::throwException("[bindVertexBuffers] buffer stride Undefined!");
@@ -786,7 +807,7 @@ void fillMultisampleState(MTLRenderPipelineDescriptor* pipelineDescriptor,
 
 void fillColorBlendState(MTLRenderPipelineDescriptor* pipelineDescriptor,
                          const snap::rhi::ColorBlendStateCreateInfo& info) {
-    for (uint32_t i = 0; i < info.colorAttachmentsCount; ++i) {
+    for (uint32_t i = 0; i < info.colorAttachmentsBlendState.size(); ++i) {
         const auto& state = info.colorAttachmentsBlendState[i];
 
         pipelineDescriptor.colorAttachments[i].blendingEnabled = state.blendEnable;
@@ -815,14 +836,14 @@ void fillColorBlendState(MTLRenderPipelineDescriptor* pipelineDescriptor,
 void fillAttachmentsInfo(MTLRenderPipelineDescriptor* pipelineDescriptor,
                          const snap::rhi::RenderPassCreateInfo& renderPassCreateInfo,
                          const bool stencilEnable) {
-    if (renderPassCreateInfo.subpassCount > 1) {
-        snap::rhi::common::throwException("[SnapRHI Metal] support only 1 subpasss");
+    if (renderPassCreateInfo.subpasses.size() != 1) {
+        snap::rhi::common::throwException("[SnapRHI Metal] support only 1 subpass");
     }
     const auto& subpassDescription = renderPassCreateInfo.subpasses[0];
 
-    for (uint32_t i = 0; i < subpassDescription.colorAttachmentCount; ++i) {
+    for (uint32_t i = 0; i < subpassDescription.colorAttachments.size(); ++i) {
         const uint32_t attachmentIdx = subpassDescription.colorAttachments[i].attachment;
-        assert(attachmentIdx < renderPassCreateInfo.attachmentCount);
+        assert(attachmentIdx < renderPassCreateInfo.attachments.size());
 
         const auto& attachmentInfo = renderPassCreateInfo.attachments[attachmentIdx];
 
@@ -846,22 +867,22 @@ void fillAttachmentsInfo(MTLRenderPipelineDescriptor* pipelineDescriptor,
 }
 
 void fillAttachmentsInfo(MTLRenderPipelineDescriptor* pipelineDescriptor,
-                         const snap::rhi::AttachmentFormatsCreateInfo& attachmentFormatsCreateInfo) {
-    for (uint32_t i = 0; i < attachmentFormatsCreateInfo.colorAttachmentFormats.size(); ++i) {
-        const auto& attachmentFormat = attachmentFormatsCreateInfo.colorAttachmentFormats[i];
+                         const snap::rhi::PipelineRenderingCreateInfo& pipelineRenderingCreateInfo) {
+    for (uint32_t i = 0; i < pipelineRenderingCreateInfo.colorAttachmentFormats.size(); ++i) {
+        const auto& attachmentFormat = pipelineRenderingCreateInfo.colorAttachmentFormats[i];
 
         pipelineDescriptor.colorAttachments[i].pixelFormat =
             snap::rhi::backend::metal::convertToMtlPixelFormat(attachmentFormat);
     }
 
-    if (attachmentFormatsCreateInfo.depthAttachmentFormat != snap::rhi::PixelFormat::Undefined) {
+    if (pipelineRenderingCreateInfo.depthAttachmentFormat != snap::rhi::PixelFormat::Undefined) {
         pipelineDescriptor.depthAttachmentPixelFormat =
-            snap::rhi::backend::metal::convertToMtlPixelFormat(attachmentFormatsCreateInfo.depthAttachmentFormat);
+            snap::rhi::backend::metal::convertToMtlPixelFormat(pipelineRenderingCreateInfo.depthAttachmentFormat);
     }
 
-    if (attachmentFormatsCreateInfo.stencilAttachmentFormat != snap::rhi::PixelFormat::Undefined) {
+    if (pipelineRenderingCreateInfo.stencilAttachmentFormat != snap::rhi::PixelFormat::Undefined) {
         pipelineDescriptor.stencilAttachmentPixelFormat =
-            snap::rhi::backend::metal::convertToMtlPixelFormat(attachmentFormatsCreateInfo.stencilAttachmentFormat);
+            snap::rhi::backend::metal::convertToMtlPixelFormat(pipelineRenderingCreateInfo.stencilAttachmentFormat);
     }
 }
 } // unnamed namespace
@@ -988,7 +1009,7 @@ MTLPixelFormat convertToMtlPixelFormat(const snap::rhi::PixelFormat pixelFormat)
 
         case snap::rhi::PixelFormat::R8G8B8A8Srgb:
             if (@available(macOS 11.0, ios 12.0, *)) {
-                return MTLPixelFormatR8Unorm_sRGB;
+                return MTLPixelFormatRGBA8Unorm_sRGB;
             } else {
                 return MTLPixelFormatInvalid;
             }
@@ -1003,7 +1024,15 @@ MTLPixelFormat convertToMtlPixelFormat(const snap::rhi::PixelFormat pixelFormat)
             return MTLPixelFormatRG11B10Float;
 
         case snap::rhi::PixelFormat::Depth16Unorm:
-            return MTLPixelFormatDepth32Float; // MTLPixelFormatDepth16Unorm ?
+#if SNAP_RHI_OS_MACOS()
+            return MTLPixelFormatDepth16Unorm;
+#else
+            if (@available(ios 13.0, *)) {
+                return MTLPixelFormatDepth16Unorm;
+            } else {
+                return MTLPixelFormatDepth32Float;
+            }
+#endif
 
         case snap::rhi::PixelFormat::DepthFloat:
             return MTLPixelFormatDepth32Float;
@@ -1072,6 +1101,214 @@ MTLPixelFormat convertToMtlPixelFormat(const snap::rhi::PixelFormat pixelFormat)
             MTLPixelFormat retFormat = MTLPixelFormatInvalid;
             if (@available(macOS 11.0, ios 8.0, *)) {
                 retFormat = MTLPixelFormatASTC_4x4_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_5x4_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_5x4_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_5x4_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_5x4_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_5x5_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_5x5_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_5x5_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_5x5_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_6x5_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_6x5_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_6x5_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_6x5_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_6x6_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_6x6_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_6x6_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_6x6_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_8x5_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_8x5_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_8x5_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_8x5_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_8x6_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_8x6_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_8x6_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_8x6_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_8x8_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_8x8_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_8x8_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_8x8_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x5_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_10x5_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x5_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_10x5_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x6_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_10x6_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x6_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_10x6_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x8_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_10x8_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x8_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_10x8_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x10_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_10x10_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x10_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_10x10_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_12x10_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_12x10_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_12x10_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_12x10_sRGB;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_12x12_Unorm: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_12x12_LDR;
+            }
+            return retFormat;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_12x12_sRGB: {
+            MTLPixelFormat retFormat = MTLPixelFormatInvalid;
+            if (@available(macOS 11.0, ios 8.0, *)) {
+                retFormat = MTLPixelFormatASTC_12x12_sRGB;
             }
             return retFormat;
         }
@@ -1194,7 +1431,7 @@ snap::rhi::PixelFormat convertMtlPixelFormatToRHI(const MTLPixelFormat pixelForm
         case MTLPixelFormatBGRA8Unorm:
             return snap::rhi::PixelFormat::B8G8R8A8Unorm;
 
-        case MTLPixelFormatR8Unorm_sRGB:
+        case MTLPixelFormatRGBA8Unorm_sRGB:
             return snap::rhi::PixelFormat::R8G8B8A8Srgb;
 
         case MTLPixelFormatRGB10A2Unorm:
@@ -1232,9 +1469,60 @@ snap::rhi::PixelFormat convertMtlPixelFormatToRHI(const MTLPixelFormat pixelForm
 
         case MTLPixelFormatASTC_4x4_LDR:
             return snap::rhi::PixelFormat::ASTC_4x4_Unorm;
-
         case MTLPixelFormatASTC_4x4_sRGB:
             return snap::rhi::PixelFormat::ASTC_4x4_sRGB;
+        case MTLPixelFormatASTC_5x4_LDR:
+            return snap::rhi::PixelFormat::ASTC_5x4_Unorm;
+        case MTLPixelFormatASTC_5x4_sRGB:
+            return snap::rhi::PixelFormat::ASTC_5x4_sRGB;
+        case MTLPixelFormatASTC_5x5_LDR:
+            return snap::rhi::PixelFormat::ASTC_5x5_Unorm;
+        case MTLPixelFormatASTC_5x5_sRGB:
+            return snap::rhi::PixelFormat::ASTC_5x5_sRGB;
+        case MTLPixelFormatASTC_6x5_LDR:
+            return snap::rhi::PixelFormat::ASTC_6x5_Unorm;
+        case MTLPixelFormatASTC_6x5_sRGB:
+            return snap::rhi::PixelFormat::ASTC_6x5_sRGB;
+        case MTLPixelFormatASTC_6x6_LDR:
+            return snap::rhi::PixelFormat::ASTC_6x6_Unorm;
+        case MTLPixelFormatASTC_6x6_sRGB:
+            return snap::rhi::PixelFormat::ASTC_6x6_sRGB;
+        case MTLPixelFormatASTC_8x5_LDR:
+            return snap::rhi::PixelFormat::ASTC_8x5_Unorm;
+        case MTLPixelFormatASTC_8x5_sRGB:
+            return snap::rhi::PixelFormat::ASTC_8x5_sRGB;
+        case MTLPixelFormatASTC_8x6_LDR:
+            return snap::rhi::PixelFormat::ASTC_8x6_Unorm;
+        case MTLPixelFormatASTC_8x6_sRGB:
+            return snap::rhi::PixelFormat::ASTC_8x6_sRGB;
+        case MTLPixelFormatASTC_8x8_LDR:
+            return snap::rhi::PixelFormat::ASTC_8x8_Unorm;
+        case MTLPixelFormatASTC_8x8_sRGB:
+            return snap::rhi::PixelFormat::ASTC_8x8_sRGB;
+        case MTLPixelFormatASTC_10x5_LDR:
+            return snap::rhi::PixelFormat::ASTC_10x5_Unorm;
+        case MTLPixelFormatASTC_10x5_sRGB:
+            return snap::rhi::PixelFormat::ASTC_10x5_sRGB;
+        case MTLPixelFormatASTC_10x6_LDR:
+            return snap::rhi::PixelFormat::ASTC_10x6_Unorm;
+        case MTLPixelFormatASTC_10x6_sRGB:
+            return snap::rhi::PixelFormat::ASTC_10x6_sRGB;
+        case MTLPixelFormatASTC_10x8_LDR:
+            return snap::rhi::PixelFormat::ASTC_10x8_Unorm;
+        case MTLPixelFormatASTC_10x8_sRGB:
+            return snap::rhi::PixelFormat::ASTC_10x8_sRGB;
+        case MTLPixelFormatASTC_10x10_LDR:
+            return snap::rhi::PixelFormat::ASTC_10x10_Unorm;
+        case MTLPixelFormatASTC_10x10_sRGB:
+            return snap::rhi::PixelFormat::ASTC_10x10_sRGB;
+        case MTLPixelFormatASTC_12x10_LDR:
+            return snap::rhi::PixelFormat::ASTC_12x10_Unorm;
+        case MTLPixelFormatASTC_12x10_sRGB:
+            return snap::rhi::PixelFormat::ASTC_12x10_sRGB;
+        case MTLPixelFormatASTC_12x12_LDR:
+            return snap::rhi::PixelFormat::ASTC_12x12_Unorm;
+        case MTLPixelFormatASTC_12x12_sRGB:
+            return snap::rhi::PixelFormat::ASTC_12x12_sRGB;
 
         default:
             return snap::rhi::PixelFormat::Undefined;
@@ -1307,10 +1595,12 @@ MTLPrimitiveTopologyClass convertToMtlPrimitiveTopologyClass(const snap::rhi::To
 }
 
 std::string getString(NSString* str) {
-    const size_t size = static_cast<size_t>([str length]);
-    const char* strData = [str cStringUsingEncoding:NSASCIIStringEncoding];
-
-    return std::string(strData, size);
+    if (str == nil) {
+        return {};
+    }
+    // UTF8String is NUL-terminated; length in characters is not a valid byte count for non-ASCII text.
+    const char* strData = [str UTF8String];
+    return strData != nullptr ? std::string(strData) : std::string{};
 }
 
 NSString* getString(const std::string_view& str) {
@@ -1357,7 +1647,9 @@ MTLDataType getDataType(const snap::rhi::DescriptorType descriptorType) {
                 return MTLDataTypeTexture;
 
             case snap::rhi::DescriptorType::UniformBuffer:
+            case snap::rhi::DescriptorType::UniformBufferDynamic:
             case snap::rhi::DescriptorType::StorageBuffer:
+            case snap::rhi::DescriptorType::StorageBufferDynamic:
                 return MTLDataTypePointer;
 
             default: {
@@ -1500,7 +1792,7 @@ MTLRenderPipelineDescriptor* createRenderPipelineDescriptor(const snap::rhi::Ren
         const auto& renderPassInfo = info.renderPass->getCreateInfo();
         fillAttachmentsInfo(pipelineDescriptor, renderPassInfo, info.depthStencilState.stencilEnable);
     } else {
-        fillAttachmentsInfo(pipelineDescriptor, info.attachmentFormatsCreateInfo);
+        fillAttachmentsInfo(pipelineDescriptor, info.pipelineRenderingCreateInfo);
     }
 
     return pipelineDescriptor;
@@ -1529,6 +1821,11 @@ MTLRenderStages convertTo(snap::rhi::PipelineStageBits stage) {
         stages |= MTLRenderStageFragment;
     }
 
+    // Indirect draw arguments are fetched before the vertex stage.
+    if ((stage & snap::rhi::PipelineStageBits::DrawIndirectBit) == snap::rhi::PipelineStageBits::DrawIndirectBit) {
+        stages |= MTLRenderStageVertex;
+    }
+
     return stages;
 }
 #endif
@@ -1538,17 +1835,17 @@ MTLRenderPassDescriptor* createFramebuffer(const snap::rhi::RenderPassCreateInfo
                                            std::span<const ClearValue> clearValues) {
     MTLRenderPassDescriptor* framebuffer = [MTLRenderPassDescriptor new];
 
-    if (renderPassInfo.subpassCount > 1) {
-        snap::rhi::common::throwException("[SnapRHI Metal] support only 1 subpasss");
+    if (renderPassInfo.subpasses.size() != 1) {
+        snap::rhi::common::throwException("[SnapRHI Metal] support only 1 subpass");
     }
     const auto& subpassDescription = renderPassInfo.subpasses[0];
 
     // https://developer.apple.com/documentation/metal/mtlrenderpassdescriptor/2879276-rendertargetwidth
     // https://developer.apple.com/documentation/metal/mtlrenderpassdescriptor/2879279-rendertargetheight
     // https://developer.apple.com/documentation/metal/mtlrenderpassdescriptor/1437975-rendertargetarraylength
-    for (uint32_t i = 0; i < subpassDescription.colorAttachmentCount; ++i) {
+    for (uint32_t i = 0; i < subpassDescription.colorAttachments.size(); ++i) {
         const uint32_t attachmentIdx = subpassDescription.colorAttachments[i].attachment;
-        assert(attachmentIdx < renderPassInfo.attachmentCount);
+        assert(attachmentIdx < renderPassInfo.attachments.size());
 
         auto* mtlTexture = snap::rhi::backend::common::smart_cast<const snap::rhi::backend::metal::Texture>(
             attachments[attachmentIdx]);
@@ -1580,9 +1877,10 @@ MTLRenderPassDescriptor* createFramebuffer(const snap::rhi::RenderPassCreateInfo
         framebuffer.colorAttachments[i].depthPlane =
             getTextureDepthPlane(textureInfo.textureType, attachmentInfo.layer, textureInfo.size.depth);
 
-        if (subpassDescription.resolveAttachmentCount) {
+        if (i < subpassDescription.resolveAttachments.size() &&
+            subpassDescription.resolveAttachments[i].attachment != snap::rhi::AttachmentUnused) {
             const uint32_t resolveAttachmentIdx = subpassDescription.resolveAttachments[i].attachment;
-            assert(resolveAttachmentIdx < renderPassInfo.attachmentCount);
+            assert(resolveAttachmentIdx < renderPassInfo.attachments.size());
 
             auto* mtlResolveTexture = snap::rhi::backend::common::smart_cast<const snap::rhi::backend::metal::Texture>(
                 attachments[resolveAttachmentIdx]);
@@ -1616,7 +1914,7 @@ MTLRenderPassDescriptor* createFramebuffer(const snap::rhi::RenderPassCreateInfo
 
     const uint32_t depthAttachmentIdx = subpassDescription.depthStencilAttachment.attachment;
     if (depthAttachmentIdx != snap::rhi::AttachmentUnused) {
-        assert(depthAttachmentIdx < renderPassInfo.attachmentCount);
+        assert(depthAttachmentIdx < renderPassInfo.attachments.size());
 
         auto* mtlTexture = snap::rhi::backend::common::smart_cast<const snap::rhi::backend::metal::Texture>(
             attachments[depthAttachmentIdx]);
@@ -1653,7 +1951,7 @@ MTLRenderPassDescriptor* createFramebuffer(const snap::rhi::RenderPassCreateInfo
 
         const uint32_t resolveDepthAttachmentIdx = subpassDescription.resolveDepthStencilAttachment.attachment;
         if (resolveDepthAttachmentIdx != snap::rhi::AttachmentUnused) {
-            assert(resolveDepthAttachmentIdx < renderPassInfo.attachmentCount);
+            assert(resolveDepthAttachmentIdx < renderPassInfo.attachments.size());
 
             auto* mtlResolveTexture = snap::rhi::backend::common::smart_cast<const snap::rhi::backend::metal::Texture>(
                 attachments[resolveDepthAttachmentIdx]);
@@ -1867,6 +2165,7 @@ MTLResourceUsage convertToResourceUsage(snap::rhi::ShaderStageBits stageBits,
                                         snap::rhi::DescriptorType descriptorType) {
     MTLResourceUsage usage = MTLResourceUsageRead;
     if (descriptorType == snap::rhi::DescriptorType::StorageBuffer ||
+        descriptorType == snap::rhi::DescriptorType::StorageBufferDynamic ||
         descriptorType == snap::rhi::DescriptorType::StorageTexture) {
         usage |= MTLResourceUsageWrite;
     }
@@ -1891,12 +2190,14 @@ MTLRenderStages convertToRenderStages(snap::rhi::ShaderStageBits stageBits) {
 MTLArgumentAccess getArgumentAccess(const snap::rhi::DescriptorType descriptorType) {
     switch (descriptorType) {
         case snap::rhi::DescriptorType::UniformBuffer:
+        case snap::rhi::DescriptorType::UniformBufferDynamic:
         case snap::rhi::DescriptorType::SampledTexture:
         case snap::rhi::DescriptorType::Sampler:
             return MTLArgumentAccessReadOnly;
 
         case snap::rhi::DescriptorType::StorageTexture:
         case snap::rhi::DescriptorType::StorageBuffer:
+        case snap::rhi::DescriptorType::StorageBufferDynamic:
             return MTLArgumentAccessReadWrite;
 
         default: {

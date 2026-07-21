@@ -176,7 +176,7 @@ snap::rhi::backend::opengl::VertexDescriptor createVertexDescriptor(
     const auto& attribs = layout.attributeDescription;
     const auto& bindings = layout.bindingDescription;
 
-    if (!layout.attributesCount) {
+    if (!layout.attributeDescription.size()) {
         return vertexDescription;
     }
 
@@ -204,12 +204,12 @@ snap::rhi::backend::opengl::VertexDescriptor createVertexDescriptor(
 
         assert(attributeID != InvalidLocation);
         auto attribItr = std::find_if(attribs.begin(),
-                                      attribs.begin() + layout.attributesCount,
+                                      attribs.begin() + layout.attributeDescription.size(),
                                       [attributeID](const snap::rhi::VertexInputAttributeDescription& attrib) {
                                           return attrib.location == attributeID;
                                       });
         SNAP_RHI_VALIDATE(validationLayer,
-                          attribItr != (attribs.begin() + layout.attributesCount),
+                          attribItr != (attribs.begin() + layout.attributeDescription.size()),
                           snap::rhi::ReportLevel::Error,
                           snap::rhi::ValidationTag::RenderPipelineOp,
                           "[buildVertexDescriptor] Attribute not found");
@@ -224,12 +224,12 @@ snap::rhi::backend::opengl::VertexDescriptor createVertexDescriptor(
 
         auto bindingItr =
             std::find_if(bindings.begin(),
-                         bindings.begin() + layout.bindingsCount,
+                         bindings.begin() + layout.bindingDescription.size(),
                          [bindingID = attribDesc.binding](const snap::rhi::VertexInputBindingDescription& bindingDesc) {
                              return bindingDesc.binding == bindingID;
                          });
         SNAP_RHI_VALIDATE(validationLayer,
-                          bindingItr != bindings.begin() + layout.bindingsCount,
+                          bindingItr != bindings.begin() + layout.bindingDescription.size(),
                           snap::rhi::ReportLevel::Error,
                           snap::rhi::ValidationTag::RenderPipelineOp,
                           "[buildVertexDescriptor] invalid binding");
@@ -260,7 +260,7 @@ VertexDescriptor buildVertexDescriptor(
         const auto& vertexAttributes = renderPipelineConfigInfo.renderPipelineInfo->vertexAttributes;
         const auto& layout = renderPipelineConfigInfo.layout;
 
-        assert(layout.bindingsCount <= snap::rhi::MaxVertexBuffers);
+        assert(layout.bindingDescription.size() <= snap::rhi::MaxVertexBuffers);
         std::unordered_map<std::string, size_t> attributesNameToId =
             snap::rhi::backend::common::buildNameToId(vertexAttributes);
 
@@ -275,7 +275,7 @@ VertexDescriptor buildVertexDescriptor(
             const auto& logicalInfo = vertexAttributes[itr->second];
 
             const std::span<const snap::rhi::VertexInputAttributeDescription> attribs{
-                layout.attributeDescription.data(), layout.attributesCount};
+                layout.attributeDescription.data(), layout.attributeDescription.size()};
             auto attribItr =
                 std::ranges::find_if(attribs, [&](const snap::rhi::VertexInputAttributeDescription& attrib) {
                     return attrib.location == static_cast<uint32_t>(logicalInfo.location);

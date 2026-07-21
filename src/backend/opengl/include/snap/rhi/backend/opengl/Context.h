@@ -9,8 +9,7 @@ public:
     class Guard final {
     public:
         explicit Guard(Context& context);
-        // The destructor is force-inlined and delegates to another function to optimize away moves efficiently
-        ~Guard() noexcept(false) {
+        ~Guard() noexcept {
             if (context != nullptr) {
                 doDestroy();
             }
@@ -27,7 +26,7 @@ public:
         Guard& operator=(Guard&&) noexcept = delete;
 
     private:
-        void doDestroy();
+        void doDestroy() noexcept;
 
         gl::Context context;
         gl::Context recoverContext = nullptr;
@@ -54,7 +53,7 @@ public:
         : context(other.context), contextMode(other.contextMode), useDebugFlags(other.useDebugFlags) {
         other.context = nullptr;
     }
-    ~Context() noexcept(false);
+    ~Context() noexcept;
     [[nodiscard]] Guard makeCurrent() {
         return Guard(*this);
     }

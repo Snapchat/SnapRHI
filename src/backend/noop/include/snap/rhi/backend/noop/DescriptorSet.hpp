@@ -19,17 +19,26 @@ public:
     void bindUniformBuffer(const uint32_t binding,
                            snap::rhi::Buffer* buffer,
                            const uint64_t offset,
-                           const uint64_t range) override;
+                           const uint64_t range,
+                           uint32_t arrayElement) override;
     void bindStorageBuffer(const uint32_t binding,
                            snap::rhi::Buffer* buffer,
                            const uint64_t offset,
-                           const uint64_t range) override;
+                           const uint64_t range,
+                           uint32_t arrayElement) override;
 
-    void bindTexture(const uint32_t binding, snap::rhi::Texture* texture) override;
-    void bindStorageTexture(const uint32_t binding, snap::rhi::Texture* texture, uint32_t mipLevel) override;
+    void bindTexture(const uint32_t binding,
+                     snap::rhi::Texture* texture,
+                     snap::rhi::TextureLayout layout,
+                     uint32_t arrayElement) override;
+    void bindStorageTexture(const uint32_t binding,
+                            snap::rhi::Texture* texture,
+                            uint32_t mipLevel,
+                            snap::rhi::TextureLayout layout,
+                            uint32_t arrayElement) override;
 
-    void bindSampler(const uint32_t binding, snap::rhi::Sampler* sampler) override;
-    void updateDescriptorSet(std::span<snap::rhi::Descriptor> descriptorWrites) override;
+    void bindSampler(const uint32_t binding, snap::rhi::Sampler* sampler, uint32_t arrayElement) override;
+    void updateDescriptorSet(std::span<const snap::rhi::Descriptor> descriptorWrites) override;
 
 private:
     const snap::rhi::backend::common::ValidationLayer& validationLayer;

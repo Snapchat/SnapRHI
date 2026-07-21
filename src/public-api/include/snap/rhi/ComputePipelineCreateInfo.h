@@ -3,7 +3,6 @@
 #include <optional>
 
 #include "snap/rhi/Structs.h"
-#include "snap/rhi/metal/PipelineInfo.h"
 #include "snap/rhi/opengl/PipelineInfo.h"
 #include "snap/rhi/reflection/ComputePipelineInfo.h"
 
@@ -13,81 +12,68 @@ class PipelineCache;
 class ComputePipeline;
 class PipelineLayout;
 
-// https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkComputePipelineCreateInfo.html
+/**
+ * @brief Compute pipeline creation parameters.
+ *
+ * Passed to `snap::rhi::Device::createComputePipeline()`, which may return `nullptr` on failure.
+ */
 struct ComputePipelineCreateInfo {
     /**
      * @brief Pipeline creation flags.
      *
-     * Controls backend-specific pipeline creation behavior.
-     *
-     * Commonly used flags include:
-     * - `PipelineCreateFlags::AllowAsyncCreation` (Metal): allow pipeline compilation to happen asynchronously.
-     * - `PipelineCreateFlags::NullOnPipelineCacheMiss` (Metal): if a pipeline cache/binary archive miss occurs,
-     * pipeline creation returns `nullptr` instead of falling back to normal compilation.
-     * - `PipelineCreateFlags::AcquireNativeReflection` (Vulkan and others): attempt to populate `ComputePipeline`
-     * reflection data from native shader metadata.
+     * Flags request optional creation behavior; a flag has no effect on devices that do not support the
+     * corresponding feature. Commonly used flags include:
+     * - `PipelineCreateFlags::AllowAsyncCreation`: allow pipeline compilation to happen asynchronously.
+     * - `PipelineCreateFlags::NullOnPipelineCacheMiss`: if the pipeline is not found in the supplied
+     * @ref pipelineCache, pipeline creation returns `nullptr` instead of falling back to normal compilation.
+     * - `PipelineCreateFlags::AcquireNativeReflection`: attempt to populate `ComputePipeline` reflection data from
+     * shader metadata.
      *
      * @note Reflection-only pipelines:
-     * If `AcquireNativeReflection` is used, some backends allow `pipelineLayout` to be `nullptr` and `glPipelineInfo`
-     * to be empty; in this mode the created pipeline may be invalid for execution and intended only for querying
-     * reflection.
+     * If `AcquireNativeReflection` is used, `pipelineLayout` may be `nullptr` and `glPipelineInfo` may be empty;
+     * in this mode the created pipeline may be invalid for execution and intended only for querying reflection.
      */
     PipelineCreateFlags pipelineCreateFlags = PipelineCreateFlags::None;
 
     /**
      * @brief Pipeline layout describing descriptor set layouts used by the compute shader.
      *
-     * Must match the resources declared in @ref stage.
-     *
-     * @note Backend requirements:
-     * - Vulkan validates that this is non-null for executable pipelines.
-     * - Metal uses it to build descriptor set reflection (`buildDescriptorSetReflection`).
+     * Must match the resources declared in @ref stage. Must be non-null for executable pipelines; it may be
+     * `nullptr` only for reflection-only pipelines (see `PipelineCreateFlags::AcquireNativeReflection`).
      */
     PipelineLayout* pipelineLayout = nullptr;
 
     /**
      * @brief Compute shader module.
      *
-     * The shader entry point is backend-defined;
-     * most backends use the module's default/compiled entry point for compute.
-     *
-     * @note Backend requirements:
-     * - Vulkan validates that this is non-null.
+     * Must be non-null and alive when the pipeline is created. The module's default (compiled) entry point is used
+     * for compute. The `ShaderLibrary` the module was created from must also be alive at that point; neither is
+     * retained by this call.
      */
     ShaderModule* stage = nullptr;
 
     /**
      * @brief Local threadgroup/workgroup size used by the compute shader.
      *
-     * This is the per-workgroup threadgroup size (often called `local_size_x/y/z` in shader languages).
-     *
-     * @note Backend usage:
-     * - Metal uses this value to derive `threadsPerThreadgroup` when dispatching.
-     * - Vulkan/OpenGL typically encode the local size in the shader itself; this value can still be used by
-     * higher-level code for validation and dispatch calculations.
+     * This is the per-workgroup threadgroup size (often called `local_size_x/y/z` in shader languages). It must
+     * match the workgroup size declared in the shader when the shader declares one; it is also used for validation
+     * and dispatch calculations.
      */
     Extent3D localThreadGroupSize{1, 1, 1};
 
     /**
      * @brief Optional base pipeline used for derivative pipeline creation.
      *
-     * If provided, backends may reuse compilation artifacts from the base pipeline.
-     *
-     * @note Backend usage:
-     * - Vulkan sets `VK_PIPELINE_CREATE_DERIVATIVE_BIT` when a base pipeline is supplied.
-     * - Metal may reuse an existing pipeline state if the base pipeline uses the same function.
+     * If provided, the implementation may reuse compilation artifacts from the base pipeline to speed up creation.
      */
     ComputePipeline* basePipeline = nullptr;
 
     /**
      * @brief Optional pipeline cache.
      *
-     * When provided, backends may use the cache to speed up pipeline creation.
-     *
-     * @note Backend usage:
-     * - Vulkan passes the underlying `VkPipelineCache` to `vkCreateComputePipelines`.
-     * - Metal may use an `MTLBinaryArchive`. When combined with `NullOnPipelineCacheMiss`, pipeline creation may return
-     *   `nullptr` if the binary archive does not contain the pipeline.
+     * When provided, the cache may be used to speed up pipeline creation. When combined with
+     * `PipelineCreateFlags::NullOnPipelineCacheMiss`, pipeline creation may return `nullptr` if the cache does not
+     * contain the pipeline.
      */
     PipelineCache* pipelineCache = nullptr;
 
@@ -98,13 +84,5 @@ struct ComputePipelineCreateInfo {
      * program state correctly.
      */
     std::optional<snap::rhi::opengl::PipelineInfo> glPipelineInfo = std::nullopt;
-
-    /**
-     * @brief Metal-specific pipeline configuration and reflection mapping.
-     *
-     * Metal configurations require extra information to bind resources correctly.
-     * When provided, this data is consumed only by the Metal backend.
-     */
-    std::optional<snap::rhi::metal::PipelineInfo> mtlPipelineInfo = std::nullopt;
 };
 } // namespace snap::rhi

@@ -29,6 +29,15 @@ file(GLOB_RECURSE SNAP_RHI_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
 )
 
+# Some tests include utils-api-specific headers (snap/rhi/Utils/*, built only under
+# SNAP_RHI_WITH_UTILS). Drop them from the standalone test target when utils isn't built; the
+# internal unitest-catch2 harness always links utils, so they build there regardless.
+# Keep this regex complete: every test that includes "snap/rhi/Utils/..." must be listed, or it
+# fails to compile standalone. Re-audit with: grep -rl 'snap/rhi/Utils/' tests/src/
+if(NOT TARGET snap-rhi::utils-api-specific)
+    list(FILTER SNAP_RHI_TEST_SOURCES EXCLUDE REGEX "(Reflection/ComputeReflectionTest|API/RenderPassUtilsTest)\\.cpp$")
+endif()
+
 # --------------------------------------------------------------------------
 # Test executable
 # --------------------------------------------------------------------------
@@ -64,6 +73,15 @@ endif()
 
 if(SNAP_RHI_WITH_INTEROP AND TARGET snap-rhi::interop)
     target_link_libraries(snap-rhi-tests PRIVATE snap-rhi::interop)
+endif()
+
+# Link utils + utils-api-specific so the tests that use them resolve: the reflection-builder test
+# (reflection::ComputePipelineInfo builder from utils-api-specific plus the SCCStringReflection builder
+# from utils) and the render-pass-utils test (Utils::buildRenderPassCreateInfo from utils-api-specific).
+# The two modules are added together under SNAP_RHI_WITH_UTILS; those tests are excluded from the source
+# list above when they're absent, so this guard and that exclusion always agree.
+if(TARGET snap-rhi::utils-api-specific)
+    target_link_libraries(snap-rhi-tests PRIVATE snap-rhi::utils snap-rhi::utils-api-specific)
 endif()
 
 # --------------------------------------------------------------------------

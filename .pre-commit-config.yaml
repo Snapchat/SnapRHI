@@ -33,8 +33,12 @@ repos:
         files: |
           (?x)^(
               src|
-              examples
+              examples|
+              tests|
+              test_package|
+              benchmarks
           ).*$
+        exclude: ^tests/generated/VulkanSPIRV\.h$
         types_or: [c, c++, objective-c, objective-c++]
 
   # ── Python formatting ───────────────────────────────────────────────

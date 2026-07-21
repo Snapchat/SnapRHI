@@ -20,10 +20,9 @@ ImageViewCache::ImageViewCache(Device* vkDevice, const std::shared_ptr<snap::rhi
 ImageViewCache::ImageViewCache(Device* vkDevice,
                                const snap::rhi::TextureCreateInfo& info,
                                VkImage externalImage,
-                               bool ownsImage,
-                               VkImageLayout defaultLayout)
+                               bool ownsImage)
     : common::TextureViewCache<std::shared_ptr<ImageWithMemory>, VkImageView>(
-          vkDevice, std::make_shared<ImageWithMemory>(vkDevice, info, externalImage, ownsImage, defaultLayout)) {}
+          vkDevice, std::make_shared<ImageWithMemory>(vkDevice, info, externalImage, ownsImage)) {}
 
 ImageViewCache::~ImageViewCache() {
     const auto* vkDevice = common::smart_cast<Device>(device);
@@ -74,7 +73,9 @@ VkImageView ImageViewCache::createView(const snap::rhi::TextureViewInfo& key) co
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::ImageViewCache] cannot create image view");
+                      "[Vulkan::ImageViewCache] cannot create image view (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
 
     return view;
 }

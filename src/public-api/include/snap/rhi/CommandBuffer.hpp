@@ -28,13 +28,15 @@ class QueryPool;
  * `snap::rhi::Device::createCommandBuffer()`.
  *
  * ## Thread-safety
- * Not thread-safe. Recording must be externally synchronized and typically happens from a single thread.
+ * The command buffer follows its owning pool's external-synchronization contract. Allocation, recording and
+ * submission, reset, and release of the final `std::shared_ptr` reference must be synchronized with all operations on
+ * that pool and its other command buffers.
  *
  * ## Encoder lifetime
  * The encoder pointers returned by `get*CommandEncoder()` are owned by the command buffer and remain valid for the
- * lifetime of the command buffer. Backends typically reuse a single encoder instance per command buffer.
+ * lifetime of the command buffer.
  *
- * @note The exact submission/recording lifecycle is backend-specific and is managed by the queue and encoder
+ * @note The exact submission/recording lifecycle is implementation-defined and is managed by the queue and encoder
  * implementations. Use `getStatus()` for a coarse state.
  */
 class CommandBuffer : public snap::rhi::DeviceChild {
@@ -42,14 +44,36 @@ public:
     CommandBuffer(Device* device, const CommandBufferCreateInfo& info);
 
     /**
-     * @warning The application must ensure the command buffer is no longer in-flight when it is destroyed.
+     * @warning The application must ensure the command buffer is no longer in-flight and its owning pool remains
+     * alive when it is destroyed. Destruction must follow the owning pool's thread-safety contract.
      */
     ~CommandBuffer() override = default;
 
     /**
+     * @brief Discards all recorded commands and returns the command buffer to its initial, recording-ready state.
+     *
+     * After reset, the command buffer is logically equivalent to a fresh allocation from the same pool; references to
+     * resources retained by the discarded recording are released.
+     *
+     * @warning All encoders must be ended before resetting, and the previous submission (if any) must have completed
+     * on the GPU.
+     *
+     * @warning The owning pool must have been created with
+     * `CommandPoolCreateFlags::AllowCommandBufferReset`.
+     *
+     * @thread_safety Must follow the owning pool's thread-safety contract (see `snap::rhi::CommandPool`).
+     */
+    virtual void reset() = 0;
+
+    /**
      * @brief Resets a range of queries in a query pool.
      *
-     * This must be called before the queries are used in a new frame/submission.
+     * Every query **must** be reset before it can be used for the first time or
+     * reused after a previous submission. The reset takes effect once this command
+     * buffer is submitted to a queue and the GPU has executed the command.
+     *
+     * Calling @ref QueryPool::getResults on queries that have never been reset
+     * is undefined behavior and may trigger validation errors or crashes.
      *
      * @param queryPool Pool containing the queries to reset.
      * @param firstQuery Index of the first query to reset.
@@ -79,14 +103,15 @@ public:
     virtual ComputeCommandEncoder* getComputeCommandEncoder() = 0;
 
     /**
-     * @brief Returns the command queue this command buffer is associated with.
+     * @brief Returns the command queue this command buffer is associated with — the queue of the pool it was
+     * allocated from.
      */
     CommandQueue* getCommandQueue();
 
     /**
      * @brief Returns the current status of this command buffer.
      *
-     * @note Status transitions are backend-specific but generally follow:
+     * @note Status transitions are implementation-defined but generally follow:
      * `Initial -> Recording -> Submitted`.
      */
     [[nodiscard]] virtual CommandBufferStatus getStatus() const = 0;
@@ -94,8 +119,8 @@ public:
     /**
      * @brief Returns estimated CPU memory usage attributed to this command buffer.
      *
-     * @note The base `snap::rhi::CommandBuffer` implementation returns 0. Backends may override to include CPU-side
-     * command recording buffers and bookkeeping.
+     * @note Recording storage owned by a `snap::rhi::CommandPool` is reported by the pool rather than by each live
+     * command buffer, so device-level aggregation counts that storage once.
      */
     [[nodiscard]] uint64_t getCPUMemoryUsage() const override {
         return 0;
@@ -104,8 +129,8 @@ public:
     /**
      * @brief Returns estimated GPU/driver memory usage attributed to this command buffer.
      *
-     * @note The base `snap::rhi::CommandBuffer` implementation returns 0. Backends may override if they can attribute
-     * transient GPU allocations (e.g., indirect buffers) to a command buffer.
+     * @note The base `snap::rhi::CommandBuffer` implementation returns 0. Implementations may include transient GPU
+     * allocations attributable to a command buffer (for example, indirect buffers).
      */
     [[nodiscard]] uint64_t getGPUMemoryUsage() const override {
         return 0;
@@ -120,7 +145,5 @@ public:
 
 protected:
     CommandBufferCreateInfo info{};
-
-private:
 };
 } // namespace snap::rhi

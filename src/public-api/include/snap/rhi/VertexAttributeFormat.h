@@ -21,12 +21,7 @@ namespace snap::rhi {
  * - Signed normalized formats map to [-1, 1].
  * - Unsigned normalized formats map to [0, 1].
  *
- * Backend notes:
- * - Vulkan maps supported formats to `VkFormat` (not all formats are supported on all backends).
- * - OpenGL uses `glVertexAttribPointer`/`glVertexAttribIPointer` with the appropriate type and normalization flag.
- * - Metal primarily reports/consumes float/int/uint formats via Metal reflection; some packed formats may be
- *   unavailable depending on platform.
- * - WebGPU supports only a subset of formats; unsupported formats will fail validation.
+ * Not every format is supported on every device; pipeline creation or validation fails for unsupported formats.
  */
 enum class VertexAttributeFormat : uint32_t {
     /**

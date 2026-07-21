@@ -33,7 +33,11 @@ public:
                     const std::optional<reflection::ComputePipelineInfo>& reflectionInfo,
                     const id<MTLFunction>& computeFunction,
                     const id<MTLComputePipelineState>& pipelineState);
-    ~ComputePipeline() override = default;
+    ~ComputePipeline() override {
+        if (asyncFuture.valid()) {
+            asyncFuture.wait();
+        }
+    }
 
     const id<MTLFunction>& getComputeFunction() const;
     const id<MTLComputePipelineState>& getComputePipeline() const;
@@ -45,7 +49,9 @@ private:
     void sync() const;
 
     mutable std::once_flag syncFlag;
-    mutable std::future<void> asyncFuture;
+    // shared_future keeps the failure state observable: a failed creation rethrows on every sync(), not just the
+    // first, because std::call_once retries after an exceptional execution.
+    mutable std::shared_future<void> asyncFuture;
     std::promise<void> asyncPromise;
 
     const snap::rhi::backend::common::ValidationLayer& validationLayer;

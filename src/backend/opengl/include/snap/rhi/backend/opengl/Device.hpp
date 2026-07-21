@@ -3,6 +3,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include "snap/rhi/Compare.hpp"
 #include "snap/rhi/Sampler.hpp"
@@ -10,7 +11,6 @@
 
 #include "snap/rhi/backend/common/Utils.hpp"
 
-#include "snap/rhi/backend/opengl/CommandBufferPool.hpp"
 #include "snap/rhi/backend/opengl/CommandQueue.hpp"
 #include "snap/rhi/backend/opengl/Context.h"
 #include "snap/rhi/backend/opengl/DebugMessageHandler.h"
@@ -33,11 +33,17 @@ namespace snap::rhi::backend::opengl {
 namespace Debug {
 class DebugMessageHandler;
 }
+
+struct AliveFBOsSnapshot final {
+    DeviceContextUUID deviceContextUUID = UndefinedDeviceContextUUID;
+    std::vector<FramebufferId> framebufferIds;
+};
+
 class Device final : public snap::rhi::backend::common::Device {
     // https://www.khronos.org/registry/OpenGL/extensions/OES/OES_texture_view.txt
 public:
     explicit Device(const snap::rhi::backend::opengl::DeviceCreateInfo& info);
-    ~Device() noexcept(false) override;
+    ~Device() noexcept override;
 
     snap::rhi::backend::opengl::Profile& getOpenGL() noexcept;
     const snap::rhi::backend::opengl::Profile& getOpenGL() const noexcept;
@@ -56,6 +62,7 @@ public:
         const snap::rhi::DeviceContextCreateInfo& dcCreateInfo) override;
     std::shared_ptr<snap::rhi::CommandBuffer> createCommandBuffer(
         const snap::rhi::CommandBufferCreateInfo& info) override;
+    std::shared_ptr<snap::rhi::CommandPool> createCommandPool(const snap::rhi::CommandPoolCreateInfo& info) override;
     std::shared_ptr<snap::rhi::Sampler> createSampler(const snap::rhi::SamplerCreateInfo& info) override;
     std::shared_ptr<snap::rhi::Semaphore> createSemaphore(
         const snap::rhi::SemaphoreCreateInfo& info,
@@ -111,10 +118,6 @@ public:
     std::shared_ptr<snap::rhi::DebugMessenger> createDebugMessenger(
         snap::rhi::DebugMessengerCreateInfo&& info) override;
 
-    GLFramebufferPoolOption getFramebufferPoolOptions() const noexcept {
-        return framebufferPoolOptions;
-    }
-
     snap::rhi::backend::opengl::TextureBlitOptions getTextureBlitOptions() const noexcept {
         return textureBlitOptions;
     }
@@ -155,48 +158,69 @@ public:
         return debugMessageHandler;
     }
 
+    /// Debug-only, expensive, and not thread-safe. Captures IDs of SnapRHI-owned GL framebuffer objects retained by all
+    /// OpenGL device contexts. Caller must externally synchronize with command execution, context resource cleanup, and
+    /// device/context destruction. This function inspects backend-owned FBO containers without taking ownership or
+    /// locking them.
+    std::vector<AliveFBOsSnapshot> getAliveFBOsSnapshot() const;
+
     bool isExternalSemaphoreSupported() const;
 
 private:
+    template<typename PublicType>
+    struct RetainingResourceDeleter final {
+        std::shared_ptr<snap::rhi::Device> deviceBase;
+        snap::rhi::backend::common::LiveResourceTracker::Slot trackerSlot =
+            snap::rhi::backend::common::LiveResourceTracker::InvalidSlot;
+
+        void operator()(PublicType* ptr) const {
+            auto* device = snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::Device>(deviceBase.get());
+            device->unregisterResource(trackerSlot, ptr);
+            SNAP_RHI_VALIDATE_RESOURCE_LIFETIMES(device);
+
+            if (!device->isNativeContextAttached()) {
+                std::lock_guard guard(device->lazyDestroyMutex);
+                device->readyToDestroyResources.push_back(ptr);
+            } else {
+                delete ptr;
+            }
+        }
+    };
+
+    template<typename PublicType>
+    struct NonRetainingResourceDeleter final {
+        Device* device = nullptr;
+        snap::rhi::backend::common::LiveResourceTracker::Slot trackerSlot =
+            snap::rhi::backend::common::LiveResourceTracker::InvalidSlot;
+
+        void operator()(PublicType* ptr) const {
+            device->unregisterResource(trackerSlot, ptr);
+            SNAP_RHI_VALIDATE_RESOURCE_LIFETIMES(device);
+
+            if (!device->isNativeContextAttached()) {
+                std::lock_guard guard(device->lazyDestroyMutex);
+                device->readyToDestroyResources.push_back(ptr);
+            } else {
+                delete ptr;
+            }
+        }
+    };
+
     template<typename PublicType, typename ImplType, typename... Args>
     std::shared_ptr<PublicType> createResource(Args&&... args) {
-        auto resource = std::shared_ptr<PublicType>(
-            new ImplType(std::forward<Args>(args)...), [deviceBase = shared_from_this()](auto* ptr) {
-                auto* device =
-                    snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::Device>(deviceBase.get());
-                device->deviceResourceRegistry.erase(ptr);
-
-                SNAP_RHI_VALIDATE_RESOURCE_LIFETIMES(device);
-
-                if (!device->isNativeContextAttached()) {
-                    std::lock_guard guard(device->lazyDestroyMutex);
-                    device->readyToDestroyResources.push_back(ptr);
-                } else {
-                    delete ptr;
-                }
-            });
-        deviceResourceRegistry.insert(resource);
-        return std::move(resource);
+        using Deleter = RetainingResourceDeleter<PublicType>;
+        auto resource = std::shared_ptr<PublicType>(new ImplType(std::forward<Args>(args)...),
+                                                    Deleter{.deviceBase = shared_from_this()});
+        registerResource<Deleter>(resource);
+        return resource;
     }
 
     template<typename PublicType, typename ImplType, typename... Args>
     std::shared_ptr<PublicType> createResourceNoDeviceRetain(Args&&... args) {
-        auto resource =
-            std::shared_ptr<PublicType>(new ImplType(std::forward<Args>(args)...), [device = this](auto* ptr) {
-                auto* deviceImpl = snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::Device>(device);
-                deviceImpl->deviceResourceRegistry.erase(ptr);
-
-                SNAP_RHI_VALIDATE_RESOURCE_LIFETIMES(deviceImpl);
-
-                if (!deviceImpl->isNativeContextAttached()) {
-                    std::lock_guard guard(deviceImpl->lazyDestroyMutex);
-                    deviceImpl->readyToDestroyResources.push_back(ptr);
-                } else {
-                    delete ptr;
-                }
-            });
-        deviceResourceRegistry.insert(resource);
-        return std::move(resource);
+        using Deleter = NonRetainingResourceDeleter<PublicType>;
+        auto resource = std::shared_ptr<PublicType>(new ImplType(std::forward<Args>(args)...), Deleter{.device = this});
+        registerResource<Deleter>(resource);
+        return resource;
     }
 
 private:
@@ -204,7 +228,6 @@ private:
     std::optional<snap::rhi::backend::opengl::Context> mainGLContext = std::nullopt;
 
     GLPipelineStatusCheckOptions glPipelineStatusCheckOptions = GLPipelineStatusCheckOptions::OnCreation;
-    GLFramebufferPoolOption framebufferPoolOptions;
     DeviceResourcesOptions deviceResourcesAllocateOption;
     GLCommandQueueErrorCheckOptions commandQueueErrorCheckOptions;
     snap::rhi::backend::opengl::FramebufferDetachOnScopeExitOptions framebufferDetachOnScopeExitOptions;
@@ -215,8 +238,6 @@ private:
     snap::rhi::backend::opengl::ResolveOpBehavior resolveOpBehavior =
         snap::rhi::backend::opengl::ResolveOpBehavior::DoNothing;
     GLPBOOptions glPBOOptions;
-
-    CommandBufferPool commandBufferPool;
 
     Profile glProfile;
 

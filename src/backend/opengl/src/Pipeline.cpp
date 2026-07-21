@@ -350,9 +350,7 @@ void Pipeline::syncImpl() const {
 
         texture = buildTextureDesc(nativeInfo, pipelineInfoPtr, descriptorSetInfos);
 
-        if (renderPipelineConfigInfoPtr) {
-            sampler = buildSamplerDesc(nativeInfo, *renderPipelineConfigInfoPtr, descriptorSetInfos, texture);
-        }
+        sampler = buildSamplerDesc(nativeInfo, pipelineInfoPtr, descriptorSetInfos, texture);
 
         switch (nativeInfo.pipelineUniformManagmentType) {
             case PipelineUniformManagmentType::Default: {

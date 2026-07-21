@@ -22,7 +22,25 @@ endif()
 # ============================================================================
 # Demo App Options
 # ============================================================================
-set(SNAP_RHI_DEMO_APP_API "metal" CACHE STRING "Graphics API for demo app")
+# Default follows whichever backend the caller enabled, so enabling a single
+# non-Metal backend (e.g. -DSNAP_RHI_ENABLE_VULKAN=ON) doesn't require also
+# passing SNAP_RHI_DEMO_APP_API explicitly. Only used on the first configure;
+# an existing cache entry (including an explicit -D from the caller) wins.
+if(NOT DEFINED CACHE{SNAP_RHI_DEMO_APP_API})
+    if(APPLE AND SNAP_RHI_ENABLE_METAL)
+        set(_snap_rhi_demo_app_api_default "metal")
+    elseif(SNAP_RHI_ENABLE_VULKAN)
+        set(_snap_rhi_demo_app_api_default "vulkan")
+    elseif(SNAP_RHI_ENABLE_OPENGL)
+        set(_snap_rhi_demo_app_api_default "opengl")
+    else()
+        set(_snap_rhi_demo_app_api_default "metal")
+    endif()
+else()
+    set(_snap_rhi_demo_app_api_default "${SNAP_RHI_DEMO_APP_API}")
+endif()
+
+set(SNAP_RHI_DEMO_APP_API "${_snap_rhi_demo_app_api_default}" CACHE STRING "Graphics API for demo app")
 set_property(CACHE SNAP_RHI_DEMO_APP_API PROPERTY STRINGS "metal" "vulkan" "opengl")
 
 # Validate API choice matches enabled backend

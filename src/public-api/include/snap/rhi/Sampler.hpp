@@ -22,11 +22,6 @@ class Device;
  *
  * Sampler objects are created by `snap::rhi::Device::createSampler()` and are safe to reuse across multiple textures
  * and pipelines.
- *
- * Backend notes:
- * - Vulkan and Metal typically create a native sampler object.
- * - OpenGL may create a native sampler object when supported, otherwise it may apply equivalent state using texture
- *   parameters when binding.
  */
 class Sampler : public snap::rhi::DeviceChild {
 public:

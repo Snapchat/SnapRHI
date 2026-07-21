@@ -20,13 +20,15 @@
 #include "snap/rhi/Texture.hpp"
 #include <catch2/catch.hpp>
 
-#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() || SNAP_RHI_OS_ANDROID()
+#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() ||                  \
+    SNAP_RHI_OS_ANDROID()
 
 TEST_CASE("RenderPipeline — Shader library and module creation", "[api][rendering][shader]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             auto shaders = test_harness::createPassthroughShaders(ctx->device.get());
@@ -55,20 +57,24 @@ TEST_CASE("RenderPipeline — RenderPass and Framebuffer creation", "[api][rende
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             SECTION("Create render pass with single color attachment") {
                 snap::rhi::RenderPassCreateInfo rpInfo{};
+                rpInfo.attachments.resize(1);
                 rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
                 rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
                 rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
                 rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
-                rpInfo.attachmentCount = 1;
+                rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+                rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
 
-                rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0};
-                rpInfo.subpasses[0].colorAttachmentCount = 1;
-                rpInfo.subpassCount = 1;
+                rpInfo.subpasses.resize(1);
+                rpInfo.subpasses[0].colorAttachments.resize(1);
+                rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                                           .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
 
                 auto renderPass = ctx->device->createRenderPass(rpInfo);
                 REQUIRE(renderPass != nullptr);
@@ -77,15 +83,18 @@ TEST_CASE("RenderPipeline — RenderPass and Framebuffer creation", "[api][rende
             SECTION("Create framebuffer") {
                 // Create render pass
                 snap::rhi::RenderPassCreateInfo rpInfo{};
+                rpInfo.attachments.resize(1);
                 rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
                 rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
                 rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
                 rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
-                rpInfo.attachmentCount = 1;
+                rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+                rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
 
-                rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0};
-                rpInfo.subpasses[0].colorAttachmentCount = 1;
-                rpInfo.subpassCount = 1;
+                rpInfo.subpasses.resize(1);
+                rpInfo.subpasses[0].colorAttachments.resize(1);
+                rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                                           .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
 
                 auto renderPass = ctx->device->createRenderPass(rpInfo);
                 REQUIRE(renderPass != nullptr);
@@ -121,10 +130,12 @@ TEST_CASE("RenderPipeline — Full pipeline creation", "[api][rendering][pipelin
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         auto shaders = test_harness::createPassthroughShaders(ctx->device.get());
-        if (!shaders) continue;
+        if (!shaders)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             // Create descriptor set layout for UBO
@@ -144,15 +155,18 @@ TEST_CASE("RenderPipeline — Full pipeline creation", "[api][rendering][pipelin
 
             // Create render pass
             snap::rhi::RenderPassCreateInfo rpInfo{};
+            rpInfo.attachments.resize(1);
             rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
             rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
             rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
-            rpInfo.attachmentCount = 1;
+            rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+            rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
 
-            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0};
-            rpInfo.subpasses[0].colorAttachmentCount = 1;
-            rpInfo.subpassCount = 1;
+            rpInfo.subpasses.resize(1);
+            rpInfo.subpasses[0].colorAttachments.resize(1);
+            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                                       .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
 
             auto renderPass = ctx->device->createRenderPass(rpInfo);
 
@@ -164,7 +178,7 @@ TEST_CASE("RenderPipeline — Full pipeline creation", "[api][rendering][pipelin
             pipeInfo.subpass = 0;
 
             // Vertex input state (pos: vec2, color: vec4)
-            pipeInfo.vertexInputState.attributesCount = 2;
+            pipeInfo.vertexInputState.attributeDescription.resize(2);
             pipeInfo.vertexInputState.attributeDescription[0] = {
                 .location = 0,
                 .binding = 0,
@@ -177,7 +191,7 @@ TEST_CASE("RenderPipeline — Full pipeline creation", "[api][rendering][pipelin
                 .offset = 8,
                 .format = snap::rhi::VertexAttributeFormat::Float4,
             };
-            pipeInfo.vertexInputState.bindingsCount = 1;
+            pipeInfo.vertexInputState.bindingDescription.resize(1);
             pipeInfo.vertexInputState.bindingDescription[0] = {
                 .binding = 0,
                 .divisor = 1,
@@ -190,18 +204,13 @@ TEST_CASE("RenderPipeline — Full pipeline creation", "[api][rendering][pipelin
             pipeInfo.rasterizationState.cullMode = snap::rhi::CullMode::None;
 
             // Color blend
-            pipeInfo.colorBlendState.colorAttachmentsCount = 1;
+            pipeInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
             pipeInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask =
-                snap::rhi::ColorMask::R | snap::rhi::ColorMask::G |
-                snap::rhi::ColorMask::B | snap::rhi::ColorMask::A;
+                snap::rhi::ColorMask::R | snap::rhi::ColorMask::G | snap::rhi::ColorMask::B | snap::rhi::ColorMask::A;
 
             // GL-specific pipeline info
             if (shaders->glPipelineInfo) {
                 pipeInfo.glRenderPipelineInfo = *shaders->glPipelineInfo;
-            }
-            // Metal-specific pipeline info
-            if (shaders->mtlRenderPipelineInfo) {
-                pipeInfo.mtlRenderPipelineInfo = *shaders->mtlRenderPipelineInfo;
             }
 
             auto pipeline = ctx->device->createRenderPipeline(pipeInfo);

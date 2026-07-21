@@ -1,58 +1,90 @@
 #include "snap/rhi/backend/vulkan/CommandPool.h"
+#include "snap/rhi/backend/common/Utils.hpp"
+#include "snap/rhi/backend/vulkan/CommandQueue.h"
 #include "snap/rhi/backend/vulkan/Device.h"
+#include "snap/rhi/backend/vulkan/Utils.hpp"
 
 namespace snap::rhi::backend::vulkan {
-CommandPool::CommandPool(snap::rhi::backend::vulkan::Device* device, uint32_t queueFamilyIndex)
-    : device(device), queueFamilyIndex(queueFamilyIndex), validationLayer(device->getValidationLayer()) {
-    const VkCommandPoolCreateInfo createInfo{
+
+NativeCommandPool::NativeCommandPool(snap::rhi::backend::vulkan::Device* device,
+                                     const snap::rhi::CommandPoolCreateInfo& info)
+    : validationLayer(device->getValidationLayer()),
+      vkDevice(device->getVkLogicalDevice()),
+      nativeResetFlags(toVkCommandPoolResetFlags(info.commandPoolCreateFlags)),
+      commandBufferResetEnabled(shouldEnableNativeCommandBufferReset(info.commandPoolCreateFlags)),
+      freeCommandBufferOnRelease(shouldFreeNativeCommandBufferOnRelease(info.commandPoolCreateFlags)),
+      commandBufferResetFlags(toVkCommandBufferResetFlags(info.commandPoolCreateFlags)) {
+    const VkCommandPoolCreateInfo poolInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags = 0,
-        .queueFamilyIndex = queueFamilyIndex,
+        .pNext = nullptr,
+        .flags = toVkCommandPoolCreateFlags(info.commandPoolCreateFlags),
+        .queueFamilyIndex =
+            snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandQueue>(info.commandQueue)
+                ->getQueueFamilyIndex(),
     };
-
-    for (uint32_t i = 0; i < pools.size(); ++i) {
-        VkResult result = vkCreateCommandPool(device->getVkLogicalDevice(), &createInfo, nullptr, &pools[i]);
-        SNAP_RHI_VALIDATE(validationLayer,
-                          result == VK_SUCCESS,
-                          snap::rhi::ReportLevel::CriticalError,
-                          snap::rhi::ValidationTag::CreateOp,
-                          "[CommandPool] cannot create command pool, error: %d",
-                          result);
-        available.push(i);
-    }
+    const VkResult result = vkCreateCommandPool(vkDevice, &poolInfo, nullptr, &nativeCommandPool);
+    SNAP_RHI_VALIDATE(validationLayer,
+                      result == VK_SUCCESS,
+                      snap::rhi::ReportLevel::CriticalError,
+                      snap::rhi::ValidationTag::CreateOp,
+                      "[CommandPool] vkCreateCommandPool failed (VkResult=%d, %s)",
+                      static_cast<int32_t>(result),
+                      vkResultToString(result));
 }
 
-CommandPool::~CommandPool() {
-    std::lock_guard<std::mutex> lock(accessMutex);
-    SNAP_RHI_VALIDATE(validationLayer,
-                      available.size() == pools.size(),
-                      snap::rhi::ReportLevel::Error,
-                      snap::rhi::ValidationTag::DestroyOp,
-                      "[CommandPool] uncompleted command buffers on CommandPool destroy");
-
-    for (auto& pool : pools) {
-        vkDestroyCommandPool(device->getVkLogicalDevice(), pool, nullptr);
-        pool = VK_NULL_HANDLE;
-    }
+NativeCommandPool::~NativeCommandPool() {
+    vkDestroyCommandPool(vkDevice, nativeCommandPool, nullptr);
 }
 
-std::unique_ptr<VkCommandPool, std::function<void(VkCommandPool*)>> CommandPool::allocate() {
-    std::lock_guard<std::mutex> lock(accessMutex);
-
+VkCommandBuffer NativeCommandPool::allocateNativeCommandBuffer() {
+    const VkCommandBufferAllocateInfo allocInfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .pNext = nullptr,
+        .commandPool = nativeCommandPool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1,
+    };
+    VkCommandBuffer nativeCommandBuffer = VK_NULL_HANDLE;
+    const VkResult result = vkAllocateCommandBuffers(vkDevice, &allocInfo, &nativeCommandBuffer);
     SNAP_RHI_VALIDATE(validationLayer,
-                      !available.empty(),
-                      snap::rhi::ReportLevel::Error,
+                      result == VK_SUCCESS && nativeCommandBuffer != VK_NULL_HANDLE,
+                      snap::rhi::ReportLevel::CriticalError,
+                      snap::rhi::ValidationTag::CreateOp,
+                      "[CommandPool] vkAllocateCommandBuffers failed or returned a null command buffer "
+                      "(VkResult=%d, %s)",
+                      static_cast<int32_t>(result),
+                      vkResultToString(result));
+    return nativeCommandBuffer;
+}
+
+void NativeCommandPool::freeNativeCommandBuffer(VkCommandBuffer commandBuffer) noexcept {
+    vkFreeCommandBuffers(vkDevice, nativeCommandPool, 1, &commandBuffer);
+}
+
+CommandPool::CommandPool(snap::rhi::backend::vulkan::Device* device, const snap::rhi::CommandPoolCreateInfo& info)
+    : NativeCommandPool(device, info),
+      snap::rhi::backend::common::RecycledCommandPool<snap::rhi::backend::vulkan::CommandBuffer>(
+          device, info, [this, device] {
+              return std::make_unique<snap::rhi::backend::vulkan::CommandBuffer>(
+                  device, snap::rhi::CommandBufferCreateInfo{}, static_cast<NativeCommandPool&>(*this));
+          }) {}
+
+void CommandPool::reset() {
+    if constexpr (snap::rhi::backend::common::ValidationLayer::isValidationCompiled(
+                      snap::rhi::ReportLevel::Error, snap::rhi::ValidationTag::CommandBufferOp)) {
+        if (!validatePoolReset()) {
+            return;
+        }
+    }
+    const VkResult result = vkResetCommandPool(vkDevice, nativeCommandPool, nativeResetFlags);
+    SNAP_RHI_VALIDATE(validationLayer,
+                      result == VK_SUCCESS,
+                      snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CommandBufferOp,
-                      "There is more than %zu uncompleted command buffers at the same time!",
-                      pools.size() - available.size());
-
-    uint32_t idx = available.front();
-    available.pop();
-
-    vkResetCommandPool(device->getVkLogicalDevice(), pools[idx], 0);
-    return {&pools[idx], [this, idx](VkCommandPool* pool) {
-                std::lock_guard<std::mutex> lock(accessMutex);
-                available.push(idx);
-            }};
+                      "[CommandPool::reset] vkResetCommandPool failed (VkResult=%d, %s)",
+                      static_cast<int32_t>(result),
+                      vkResultToString(result));
+    recycler.forEach([](snap::rhi::backend::vulkan::CommandBuffer& buffer) { buffer.markNativePoolReset(); });
+    resetAllocatedCommandBuffers();
 }
 } // namespace snap::rhi::backend::vulkan

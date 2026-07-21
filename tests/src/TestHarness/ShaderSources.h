@@ -115,6 +115,26 @@ void main() {
 )GLSL";
 
 // =============================================================================
+// OpenGL GLSL — Compute Shader (write indirect draw arguments)
+// =============================================================================
+// Writes a 4-uint draw command {count, instanceCount, first, baseInstance}
+// — byte-identical to GL's DrawArraysIndirectCommand — for an indirect draw.
+constexpr std::string_view kGLSLComputeDrawArgs = R"GLSL(
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430) buffer ArgsBuffer {
+    uint args[];
+} argsBuffer;
+
+void main() {
+    argsBuffer.args[0] = 3u; // vertexCount / count
+    argsBuffer.args[1] = 1u; // instanceCount
+    argsBuffer.args[2] = 0u; // firstVertex / first
+    argsBuffer.args[3] = 0u; // firstInstance / baseInstance
+}
+)GLSL";
+
+// =============================================================================
 // Metal MSL — Passthrough Render Shader
 // =============================================================================
 // Binding: argument buffer at buffer(0) with UBO pointer at id(0)
@@ -226,6 +246,59 @@ kernel void test_compute_fill(
     uint idx [[thread_position_in_grid]]
 ) {
     argBuf.data[idx] = idx * 42u + 7u;
+}
+)MSL";
+
+// =============================================================================
+// Metal MSL — Compute Shader (write indirect draw arguments)
+// =============================================================================
+// Writes a 4-uint draw command {vertexCount, instanceCount, vertexStart,
+// baseInstance} — byte-identical to MTLDrawPrimitivesIndirectArguments.
+
+constexpr std::string_view kMSLComputeDrawArgs = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct DrawArgsArgumentBuffer {
+    device uint* args [[id(0)]];
+};
+
+kernel void test_compute_draw_args(
+    constant DrawArgsArgumentBuffer& argBuf [[buffer(0)]]
+) {
+    argBuf.args[0] = 3u; // vertexCount / count
+    argBuf.args[1] = 1u; // instanceCount
+    argBuf.args[2] = 0u; // vertexStart / first
+    argBuf.args[3] = 0u; // baseInstance
+}
+)MSL";
+
+// =============================================================================
+// Metal MSL — Compute Shader (bindless sampler + texture arrays)
+// =============================================================================
+// Tier-2 argument buffer matching the prefix-sum slot layout the metal DescriptorSet computes for the bindings
+// {Sampler[8], StorageBuffer, SampledTexture[8]}: the sampler array at slots [[id(0)]]..[[id(7)]], the output buffer
+// at slot 8, and the texture array at slots [[id(9)]]..[[id(16)]] (Metal's argument-buffer arrays are the bindless
+// mechanism — the declared capacity is the heap size). Each thread samples its own 1x1 texture with a sampler at a
+// DIFFERENT array index, and writes the red byte.
+
+constexpr std::string_view kMSLBindlessCompute = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct BindlessArgumentBuffer {
+    array<sampler, 8> samplers [[id(0)]];
+    device uint* outData [[id(8)]];
+    array<texture2d<float>, 8> textures [[id(9)]];
+};
+
+kernel void test_bindless_sample(
+    constant BindlessArgumentBuffer& argBuf [[buffer(0)]],
+    uint i [[thread_position_in_grid]]
+) {
+    uint s = 7u - i; // sampler index — deliberately different from the texture index
+    float4 texel = argBuf.textures[i].sample(argBuf.samplers[s], float2(0.5, 0.5), level(0.0));
+    argBuf.outData[i] = uint(texel.r * 255.0 + 0.5);
 }
 )MSL";
 

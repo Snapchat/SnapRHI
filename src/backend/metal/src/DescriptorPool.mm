@@ -1,7 +1,9 @@
 #include "snap/rhi/backend/metal/DescriptorPool.h"
+#include "snap/rhi/backend/common/ValidationLayer.hpp"
 #include "snap/rhi/backend/metal/Device.h"
 #include "snap/rhi/backend/metal/Utils.h"
 #include <algorithm>
+#include <limits>
 #include <numeric>
 #include <ranges>
 
@@ -13,20 +15,31 @@ uint32_t alignTo(uint32_t value, uint32_t alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
 }
 
-uint32_t calculateArgBufferSize(const snap::rhi::DescriptorPoolCreateInfo& info) {
-    const uint32_t setsBasedSize = info.maxSets * DefaultArgBufferAlignment;
-    const uint32_t descriptorsBasedSize =
-        alignTo(std::accumulate(info.descriptorCount.begin(), info.descriptorCount.end(), 0u) * DefaultDescriptorSize,
-                DefaultArgBufferAlignment);
+uint32_t calculateArgBufferSize(const snap::rhi::backend::metal::Device* device,
+                                const snap::rhi::DescriptorPoolCreateInfo& info) {
+    const uint64_t setsBasedSize = static_cast<uint64_t>(info.maxSets) * DefaultArgBufferAlignment;
+    const uint64_t rawDescriptorBytes =
+        std::accumulate(info.descriptorCount.begin(), info.descriptorCount.end(), uint64_t{0}) * DefaultDescriptorSize;
+    const uint64_t descriptorsBasedSize =
+        (rawDescriptorBytes + DefaultArgBufferAlignment - 1) & ~static_cast<uint64_t>(DefaultArgBufferAlignment - 1);
 
-    const uint32_t totalSize = std::max(setsBasedSize, descriptorsBasedSize);
-    return totalSize;
+    const uint64_t totalSize = std::max(setsBasedSize, descriptorsBasedSize);
+    if (totalSize > std::numeric_limits<uint32_t>::max()) {
+        SNAP_RHI_REPORT(device->getValidationLayer(),
+                        snap::rhi::ReportLevel::CriticalError,
+                        snap::rhi::ValidationTag::DescriptorSetOp,
+                        "[DescriptorPool] argument buffer size exceeds the addressable maximum; pool disabled.");
+        return 0u;
+    }
+    return static_cast<uint32_t>(totalSize);
 }
 
 id<MTLBuffer> createArgBuffer(const snap::rhi::backend::metal::Device* device, const uint32_t argBufferSize) {
+    if (argBufferSize == 0) {
+        return nil;
+    }
     const auto& mtlDevice = device->getMtlDevice();
-    const MTLResourceOptions options = static_cast<MTLResourceOptions>(MTLResourceStorageModeShared) |
-                                       static_cast<MTLResourceOptions>(MTLCPUCacheModeWriteCombined);
+    const MTLResourceOptions options = static_cast<MTLResourceOptions>(MTLResourceStorageModeShared);
     return [mtlDevice newBufferWithLength:argBufferSize options:options];
 }
 } // unnamed namespace
@@ -34,7 +47,7 @@ id<MTLBuffer> createArgBuffer(const snap::rhi::backend::metal::Device* device, c
 namespace snap::rhi::backend::metal {
 DescriptorPool::DescriptorPool(Device* device, const DescriptorPoolCreateInfo& info)
     : snap::rhi::DescriptorPool(device, info),
-      bufferSize(calculateArgBufferSize(info)),
+      bufferSize(calculateArgBufferSize(device, info)),
       buffer(createArgBuffer(device, bufferSize)),
       numBlocks(bufferSize / DefaultArgBufferAlignment) {
     used = std::unique_ptr<std::atomic<bool>[]>(new std::atomic<bool>[numBlocks]);

@@ -1,18 +1,16 @@
 #pragma once
 
 #include "snap/rhi/common/HashCombine.h"
-#include <array>
+#include "snap/rhi/common/inplace_vector.h"
 #include <compare>
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "snap/rhi/Enums.h"
 #include "snap/rhi/Limits.h"
 #include "snap/rhi/PixelFormat.h"
 #include "snap/rhi/VertexAttributeFormat.h"
-#include "snap/rhi/metal/RenderPipelineInfo.h"
 #include "snap/rhi/opengl/RenderPipelineInfo.h"
 #include "snap/rhi/reflection/RenderPipelineInfo.h"
 
@@ -26,8 +24,7 @@ class PipelineLayout;
 /**
  * @brief Stencil operations and masks for a single face.
  *
- * This mirrors common graphics API stencil state: which operation to apply on various test outcomes and which bits are
- * readable/writable.
+ * Selects which operation to apply on each stencil/depth test outcome and which stencil bits are readable/writable.
  */
 struct StencilOpState {
     /// Operation applied when the stencil test fails.
@@ -113,9 +110,8 @@ struct RenderPipelineColorBlendAttachmentState {
  */
 struct ColorBlendStateCreateInfo {
     /// Blend state for each color attachment.
-    std::array<snap::rhi::RenderPipelineColorBlendAttachmentState, MaxColorAttachments> colorAttachmentsBlendState;
-    /// Number of active entries in @ref colorAttachmentsBlendState.
-    uint32_t colorAttachmentsCount = 0;
+    common::inplace_vector<snap::rhi::RenderPipelineColorBlendAttachmentState, MaxColorAttachments>
+        colorAttachmentsBlendState;
 };
 
 /**
@@ -133,10 +129,8 @@ struct RasterizationStateCreateInfo {
     bool depthBiasEnable = false;
 
     /**
-     * Used for clip geometry against user-defined half space.
-     * Must be less or equal snap::rhi::Capabilities::maxClipDistances.
-     *
-     * https://docs.vulkan.org/samples/latest/samples/extensions/dynamic_primitive_clipping/README.html
+     * Number of user-defined half-spaces that geometry is clipped against. The vertex stage must write a clip
+     * distance for each enabled plane. Must be less or equal snap::rhi::Capabilities::maxClipDistances.
      */
     uint32_t clipDistancePlaneCount = 0;
 
@@ -186,15 +180,7 @@ struct VertexInputAttributeDescription {
 
     /**
      * @offset is a byte offset of this attribute relative to the start of an element in the vertex input binding.
-     *
-     * Vulkan/OpenGL:
-     *      no restrictions.
-     * Metal:
-     *      the @offset value must be a multiple of 4 bytes.
-     *      https://developer.apple.com/documentation/metal/mtlvertexattributedescriptor/1515785-offset?language=objc
-     *
-     * SnapRHI:
-     *      the @offset value must be a multiple of 4 bytes.
+     * The @offset value must be a multiple of 4 bytes.
      */
     uint32_t offset = 0;
 
@@ -228,36 +214,18 @@ struct VertexInputBindingDescription {
      * Capabilities::maxVertexAttribDivisor.
      *
      * A value of 0 is unsupported value.
-     *
-     * Vulkan:
-     *      https://www.khronos.org/registry/vulkan/specs/1.2-extensions/man/html/VK_EXT_vertex_attribute_divisor.html
-     *
-     * OpenGL:
-     *      https://www.khronos.org/registry/OpenGL-Refpages/es3.0/html/glVertexAttribDivisor.xhtml
-     *
-     * Metal:
-     *      https://developer.apple.com/documentation/metal/mtlvertexbufferlayoutdescriptor/1516148-steprate?language=objc
      */
     uint32_t divisor = 1;
 
     /**
      * @stride is the distance, in bytes, between the attribute data of two vertices in the buffer.
-     * @stride should be at leat 1.
-     *
-     * Vulkan/OpenGL:
-     *      no restrictions.
-     * Metal:
-     *      the @stride value must be a multiple of 4 bytes.
-     *      https://developer.apple.com/documentation/metal/mtlvertexbufferlayoutdescriptor/1515441-stride?language=objc
-     *
-     * SnapRHI:
-     *      the @stride value must be a multiple of 4 bytes.
+     * @stride should be at least 1 and must be a multiple of 4 bytes.
      */
     uint32_t stride = Undefined;
 
     /**
      * If @inputRate is VertexInputRate::Constant, only float attributes always supported.
-     * Other attribute format supporting should by verified with  @Capabilities::constantInputRateSupportingBits.
+     * Other attribute format support should be verified with @Capabilities::constantInputRateSupportingBits.
      */
     VertexInputRate inputRate = VertexInputRate::PerVertex;
 
@@ -273,23 +241,11 @@ struct VertexInputBindingDescription {
  */
 struct InputAssemblyStateCreateInfo {
     Topology primitiveTopology = Topology::Triangles;
-    // bool primitiveRestartEnable = true;
     /**
-     * Vulkan
-     * This enable only applies to indexed draws, and the special index value is either 0xFFFFFFFF when the indexType
-     * parameter is equal to VK_INDEX_TYPE_UINT32, 0xFF when indexType is equal to VK_INDEX_TYPE_UINT8_EXT, or 0xFFFF
-     * when indexType is equal to VK_INDEX_TYPE_UINT16. Primitive restart is not allowed for “list” topologies.
-     *
-     * OpenGL
-     * GL_PRIMITIVE_RESTART_FIXED_INDEX
-     *
-     * Metal
-     * Metal does not allow to disable primitive restart, and the primitive restart value is chosen depending on the
-     * index buffer format.
-     *
-     * SnapRHI Solution:
-     * Primitive restart alway enabled if can(check DeviceCaps), and the primitive restart value is chosen depending on
-     * the index buffer format.
+     * @note Primitive restart is not configurable per pipeline: when the device supports it, it is always enabled
+     * for indexed draws with non-"list" topologies, and the restart index is the maximum value of the index type
+     * (0xFF, 0xFFFF, or 0xFFFFFFFF). Do not rely on disabling it. Query
+     * snap::rhi::Capabilities::isPrimitiveRestartIndexEnabled for availability.
      */
 
     /**
@@ -303,23 +259,20 @@ struct InputAssemblyStateCreateInfo {
  * @brief Vertex input state (attributes + buffer bindings).
  */
 struct VertexInputStateCreateInfo {
-    std::array<VertexInputAttributeDescription, MaxVertexAttributes> attributeDescription;
-    std::array<VertexInputBindingDescription, MaxVertexBuffers> bindingDescription;
-
-    /// Number of active entries in @ref attributeDescription.
-    uint32_t attributesCount = 0;
-    /// Number of active entries in @ref bindingDescription.
-    uint32_t bindingsCount = 0;
+    common::inplace_vector<VertexInputAttributeDescription, MaxVertexAttributes> attributeDescription;
+    common::inplace_vector<VertexInputBindingDescription, MaxVertexBuffers> bindingDescription;
 };
 
 /**
- * @brief Attachment formats used for dynamic rendering.
+ * @brief Pipeline rendering state for dynamic rendering.
  *
  * This is used when a backend supports dynamic rendering and `RenderPipelineCreateInfo::renderPass` is null.
  */
-struct AttachmentFormatsCreateInfo {
+struct PipelineRenderingCreateInfo {
+    /// Bitmask indicating which views are active for multiview rendering. 0 disables multiview.
+    uint32_t viewMask = 0;
     /// Color attachment formats in draw order.
-    std::vector<snap::rhi::PixelFormat> colorAttachmentFormats;
+    snap::rhi::common::inplace_vector<snap::rhi::PixelFormat, MaxColorAttachments> colorAttachmentFormats;
     /// Depth attachment format, or `PixelFormat::Undefined` if unused.
     snap::rhi::PixelFormat depthAttachmentFormat = snap::rhi::PixelFormat::Undefined;
     /// Stencil attachment format, or `PixelFormat::Undefined` if unused.
@@ -328,8 +281,8 @@ struct AttachmentFormatsCreateInfo {
     /**
      * @brief Equality comparison.
      */
-    constexpr friend bool operator==(const AttachmentFormatsCreateInfo& l,
-                                     const AttachmentFormatsCreateInfo& r) noexcept = default;
+    constexpr friend bool operator==(const PipelineRenderingCreateInfo& l,
+                                     const PipelineRenderingCreateInfo& r) noexcept = default;
 };
 
 /**
@@ -340,11 +293,16 @@ struct AttachmentFormatsCreateInfo {
  * Render target compatibility:
  * - When using a render pass based backend, set @ref renderPass and @ref subpass.
  * - When using dynamic rendering (when supported), @ref renderPass may be null and attachment formats must be provided
- *   via @ref attachmentFormatsCreateInfo.
+ *   via @ref pipelineRenderingCreateInfo.
  */
 struct RenderPipelineCreateInfo {
     PipelineCreateFlags pipelineCreateFlags = PipelineCreateFlags::None;
-    std::vector<ShaderModule*> stages{};
+
+    /*
+     * Each shader module — and the `ShaderLibrary` it was created from — must be alive when the render pipeline is
+     * created. Neither is retained by this call.
+     */
+    snap::rhi::common::inplace_vector<ShaderModule*, static_cast<std::size_t>(ShaderStage::Count)> stages{};
     VertexInputStateCreateInfo vertexInputState{};
     InputAssemblyStateCreateInfo inputAssemblyState{};
     RasterizationStateCreateInfo rasterizationState{};
@@ -356,7 +314,8 @@ struct RenderPipelineCreateInfo {
      * The render pass object must be alive
      * as long as any renderpipeline created from it is still in use.
      *
-     * According to the Vulkan specification, two render passes are considered compatible if:
+     * A pipeline created against one render pass may be used with another render pass only if the two are
+     * compatible. Two render passes are compatible if:
      *
      * - They have the same number of attachments.
      * - The formats of corresponding attachments are identical or compatible.
@@ -365,15 +324,17 @@ struct RenderPipelineCreateInfo {
      * - Subpass dependencies must be the same.
      * - Attachment load/store operations do not have to match. (This allows minor differences in behavior without
      * requiring pipeline recreation.)
+     *
+     * See snap::rhi::RenderPassCreateInfo::isPipelineCompatible.
      */
     RenderPass* renderPass = nullptr;
     uint32_t subpass = 0;
 
     /*
-     * If DynamicRendering is supported, renderPass may be nullptr, and the user may instead fill in an
-     * AttachmentFormatsCreateInfo structure.
+     * If DynamicRendering is supported, renderPass may be nullptr, and the user may instead fill in a
+     * PipelineRenderingCreateInfo structure.
      */
-    AttachmentFormatsCreateInfo attachmentFormatsCreateInfo{};
+    PipelineRenderingCreateInfo pipelineRenderingCreateInfo{};
 
     RenderPipeline* basePipeline = nullptr;
     PipelineCache* pipelineCache = nullptr;
@@ -386,14 +347,6 @@ struct RenderPipelineCreateInfo {
      * When provided, this data is consumed only by the OpenGL backend.
      */
     std::optional<snap::rhi::opengl::RenderPipelineInfo> glRenderPipelineInfo = std::nullopt;
-
-    /**
-     * @brief Optional Metal-specific pipeline metadata.
-     *
-     * Metal configurations require extra information to bind resources correctly.
-     * When provided, this data is consumed only by the Metal backend.
-     */
-    std::optional<snap::rhi::metal::RenderPipelineInfo> mtlRenderPipelineInfo = std::nullopt;
 };
 } // namespace snap::rhi
 
@@ -435,11 +388,10 @@ struct hash<snap::rhi::RenderPipelineColorBlendAttachmentState> {
 template<>
 struct hash<snap::rhi::ColorBlendStateCreateInfo> {
     size_t operator()(const snap::rhi::ColorBlendStateCreateInfo& info) const noexcept {
-        size_t result = info.colorAttachmentsCount;
-        for (uint32_t i = 0; i < info.colorAttachmentsCount; ++i) {
+        size_t result = info.colorAttachmentsBlendState.size();
+        for (const auto& attachmentBlendState : info.colorAttachmentsBlendState) {
             result = snap::rhi::common::hash_combine(
-                result,
-                std::hash<snap::rhi::RenderPipelineColorBlendAttachmentState>()(info.colorAttachmentsBlendState[i]));
+                result, std::hash<snap::rhi::RenderPipelineColorBlendAttachmentState>()(attachmentBlendState));
         }
         return result;
     }
@@ -488,24 +440,26 @@ struct hash<snap::rhi::InputAssemblyStateCreateInfo> {
 template<>
 struct hash<snap::rhi::VertexInputStateCreateInfo> {
     size_t operator()(const snap::rhi::VertexInputStateCreateInfo& info) const noexcept {
-        size_t result = snap::rhi::common::hash_combine(info.bindingsCount, info.attributesCount);
-        for (uint32_t i = 0; i < info.attributesCount; ++i) {
+        size_t result =
+            snap::rhi::common::hash_combine(info.bindingDescription.size(), info.attributeDescription.size());
+        for (const auto& attribute : info.attributeDescription) {
             result = snap::rhi::common::hash_combine(
-                result, std::hash<snap::rhi::VertexInputAttributeDescription>()(info.attributeDescription[i]));
+                result, std::hash<snap::rhi::VertexInputAttributeDescription>()(attribute));
         }
 
-        for (uint32_t i = 0; i < info.bindingsCount; ++i) {
-            result = snap::rhi::common::hash_combine(
-                result, std::hash<snap::rhi::VertexInputBindingDescription>()(info.bindingDescription[i]));
+        for (const auto& binding : info.bindingDescription) {
+            result =
+                snap::rhi::common::hash_combine(result, std::hash<snap::rhi::VertexInputBindingDescription>()(binding));
         }
         return result;
     }
 };
 
 template<>
-struct hash<snap::rhi::AttachmentFormatsCreateInfo> {
-    size_t operator()(const snap::rhi::AttachmentFormatsCreateInfo& info) const noexcept {
-        size_t result = snap::rhi::common::hash_combine(info.depthAttachmentFormat, info.stencilAttachmentFormat);
+struct hash<snap::rhi::PipelineRenderingCreateInfo> {
+    size_t operator()(const snap::rhi::PipelineRenderingCreateInfo& info) const noexcept {
+        size_t result =
+            snap::rhi::common::hash_combine(info.viewMask, info.depthAttachmentFormat, info.stencilAttachmentFormat);
         for (uint32_t i = 0; i < info.colorAttachmentFormats.size(); ++i) {
             result = snap::rhi::common::hash_combine(result, info.colorAttachmentFormats[i]);
         }

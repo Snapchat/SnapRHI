@@ -12,6 +12,8 @@
 #include "snap/rhi/backend/opengl/OpenGL.h"
 #include "snap/rhi/common/NonCopyable.h"
 
+#include <vector>
+
 namespace snap::rhi::backend::opengl {
 class Device;
 class Profile;
@@ -34,5 +36,6 @@ public:
     void reset();
 
 private:
+    std::vector<uint8_t> readbackScratch;
 };
 } // namespace snap::rhi::backend::opengl

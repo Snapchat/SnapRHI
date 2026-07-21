@@ -115,13 +115,9 @@ void bindDepthStencilAttachment(const snap::rhi::backend::opengl::Profile& gl,
     const auto& attachment = description.depthStencilAttachment;
 
     if (attachment.texId != snap::rhi::backend::opengl::TextureId::Null) {
-        // TODO(vserhiienko)
-        //   https://www.khronos.org/registry/OpenGL/extensions/OVR/OVR_multiview.txt,
-        //   https://www.khronos.org/registry/OpenGL/extensions/OVR/OVR_multiview2.txt,
-        //   Google Pixel (maybe other Adrenos) supports only depth OVR attachments.
-        //   Otherwise, FRAMEBUFFER_INCOMPLETE_VIEW_TARGETS_OVR is generated.
-        //   I've double-checked via glGetFramebufferAttachmentParameteriv that
-        //   DEPTH_ATTACHMENT and STENCIL_ATTACHMENT are not bound to DRAW_FRAMEBUFFER.
+        // Some Adreno drivers accept only separate depth and stencil multiview attachments; using the combined
+        // attachment produces FRAMEBUFFER_INCOMPLETE_VIEW_TARGETS_OVR.
+        // https://registry.khronos.org/OpenGL/extensions/OVR/OVR_multiview2.txt
 
         const auto& features = gl.getFeatures();
 

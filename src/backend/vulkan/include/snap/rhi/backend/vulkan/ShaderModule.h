@@ -1,9 +1,10 @@
 #pragma once
 
 #include "snap/rhi/ShaderModule.hpp"
-#include "snap/rhi/backend/common/ResourceResidencySet.h"
 #include "snap/rhi/backend/vulkan/Utils.hpp"
 #include "snap/rhi/backend/vulkan/vulkan.h"
+
+#include <optional>
 
 namespace snap::rhi::backend::vulkan {
 class Device;
@@ -17,15 +18,16 @@ public:
         return shaderStage;
     }
 
-    const EntryPointReflection* getEntryPointReflection() const;
+    const EntryPointReflection* getEntryPointReflection() const {
+        return entryPointReflection ? &*entryPointReflection : nullptr;
+    }
 
 private:
     VkPipelineShaderStageCreateInfo shaderStage{};
     std::vector<VkSpecializationMapEntry> entries;
     std::vector<uint8_t> data;
-    VkSpecializationInfo specializationInfo;
+    VkSpecializationInfo specializationInfo{};
     std::string entryName;
-
-    snap::rhi::backend::common::ResourceResidencySet resourceResidencySet;
+    std::optional<EntryPointReflection> entryPointReflection;
 };
 } // namespace snap::rhi::backend::vulkan

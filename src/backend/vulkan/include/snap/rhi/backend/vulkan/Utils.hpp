@@ -18,10 +18,23 @@ struct SpvReflectShaderModule;
 namespace snap::rhi::backend::vulkan {
 class Texture;
 
+template<const auto& Map, class RhiBits>
+constexpr VkFlags toVkFlags(RhiBits bits) noexcept {
+    VkFlags result = 0;
+    for (const auto& [rhiBit, vkBit] : Map) {
+        if (snap::rhi::hasFlags(bits, rhiBit)) {
+            result |= static_cast<VkFlags>(vkBit);
+        }
+    }
+    return result;
+}
+
 struct EntryPointReflection {
     snap::rhi::reflection::EntryPointInfo entryPointInfo;
     std::vector<snap::rhi::reflection::VertexAttributeInfo> vertexAttributes;
     std::vector<snap::rhi::reflection::DescriptorSetInfo> descriptorSetInfo;
+    uint32_t inputComponentCount = 0;
+    uint32_t outputComponentCount = 0;
 };
 std::vector<EntryPointReflection> buildEntryPointReflection(std::span<const uint32_t> code,
                                                             const SpvReflectShaderModule& spvModule);
@@ -49,6 +62,20 @@ VkAttachmentLoadOp toVkAttachmentLoadOp(const snap::rhi::AttachmentLoadOp loadOp
 VkAttachmentStoreOp toVkAttachmentStoreOp(const snap::rhi::AttachmentStoreOp storeOp);
 VkAccessFlags toVkAccessFlags(const snap::rhi::AccessFlags bits);
 VkDependencyFlags toVkDependencyFlags(const snap::rhi::DependencyFlags bits);
+
+constexpr bool shouldFreeNativeCommandBufferOnRelease(const snap::rhi::CommandPoolCreateFlags flags) noexcept {
+    return snap::rhi::hasFlags(flags, snap::rhi::CommandPoolCreateFlags::UnretainedResources) &&
+           !snap::rhi::hasFlags(flags, snap::rhi::CommandPoolCreateFlags::AllowCommandBufferReset);
+}
+
+constexpr bool shouldEnableNativeCommandBufferReset(const snap::rhi::CommandPoolCreateFlags flags) noexcept {
+    return !shouldFreeNativeCommandBufferOnRelease(flags);
+}
+
+VkCommandPoolCreateFlags toVkCommandPoolCreateFlags(const snap::rhi::CommandPoolCreateFlags flags);
+VkCommandPoolResetFlags toVkCommandPoolResetFlags(const snap::rhi::CommandPoolCreateFlags flags);
+VkCommandBufferResetFlags toVkCommandBufferResetFlags(const snap::rhi::CommandPoolCreateFlags flags);
+VkImageLayout toVkImageLayout(const snap::rhi::TextureLayout layout);
 VkVertexInputRate toVkVertexInputRate(const snap::rhi::VertexInputRate rate);
 VkFormat toVkFormat(const snap::rhi::VertexAttributeFormat format);
 VkPrimitiveTopology toVkPrimitiveTopology(const snap::rhi::Topology topology);
@@ -76,4 +103,5 @@ snap::rhi::TextureViewInfo buildTextureViewInfo(const snap::rhi::TextureCreateIn
                                                 snap::rhi::PixelFormat viewFormat,
                                                 snap::rhi::TextureType viewType,
                                                 const snap::rhi::ComponentMapping& components);
+const char* vkResultToString(VkResult result);
 } // namespace snap::rhi::backend::vulkan

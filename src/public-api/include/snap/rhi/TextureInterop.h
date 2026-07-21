@@ -16,8 +16,8 @@ class PlatformSyncHandle;
 /**
  * @brief Cross-API texture wrapper used for interoperability.
  *
- * A TextureInterop represents a platform/back-end specific texture object (for example, a native Metal/Vulkan/OpenGL
- * texture) that can be wrapped by SnapRHI and shared between APIs.
+ * A TextureInterop represents a platform-specific texture allocation that can be wrapped by SnapRHI and shared
+ * between graphics APIs.
  *
  * Typical usage:
  * - Create a `TextureInterop` instance (backend/platform specific).
@@ -82,7 +82,7 @@ public:
      * the CPU. If @p platformSyncHandle is provided, it represents GPU work that must be completed before the mapping
      * becomes safe.
      *
-     * @param usage Intended CPU operation (read/write).
+     * @param access Intended CPU operation (read/write).
      * @param platformSyncHandle Optional platform-specific synchronization handle associated with prior GPU work.
      * @return A span of planes describing the mapped memory.
      */

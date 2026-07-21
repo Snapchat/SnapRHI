@@ -37,6 +37,19 @@
             }
         },
         {
+            "name": "benchmark",
+            "hidden": true,
+            "description": "Release build with benchmarks enabled, LTO, debug overhead disabled",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON",
+                "SNAP_RHI_BUILD_BENCHMARKS": "ON",
+                "SNAP_RHI_ENABLE_DEBUG_LABELS": "OFF",
+                "SNAP_RHI_ENABLE_LOGS": "OFF",
+                "SNAP_RHI_REPORT_LEVEL": "error"
+            }
+        },
+        {
             "name": "macos-metal",
             "displayName": "macOS Metal (Debug)",
             "description": "Build for macOS with Metal backend",
@@ -648,6 +661,105 @@
                 "SNAP_RHI_ENABLE_DEBUG_LABELS": "ON",
                 "SNAP_RHI_ENABLE_LOGS": "ON"
             }
+        },
+
+        {
+            "name": "macos-metal-bench",
+            "displayName": "macOS Metal — Benchmarks (Release)",
+            "description": "Release build with Metal backend and CPU benchmarks",
+            "inherits": ["base", "benchmark"],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            },
+            "cacheVariables": {
+                "SNAP_RHI_ENABLE_METAL": "ON"
+            }
+        },
+        {
+            "name": "macos-vulkan-bench",
+            "displayName": "macOS Vulkan — Benchmarks (Release)",
+            "description": "Release build with Vulkan backend and CPU benchmarks",
+            "inherits": ["base", "benchmark"],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            },
+            "cacheVariables": {
+                "SNAP_RHI_ENABLE_VULKAN": "ON"
+            }
+        },
+        {
+            "name": "macos-opengl-bench",
+            "displayName": "macOS OpenGL — Benchmarks (Release)",
+            "description": "Release build with OpenGL backend and CPU benchmarks",
+            "inherits": ["base", "benchmark"],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            },
+            "cacheVariables": {
+                "SNAP_RHI_ENABLE_OPENGL": "ON"
+            }
+        },
+        {
+            "name": "linux-vulkan-bench",
+            "displayName": "Linux Vulkan — Benchmarks (Release)",
+            "description": "Release build with Vulkan backend and CPU benchmarks",
+            "inherits": ["base", "benchmark"],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
+            "cacheVariables": {
+                "SNAP_RHI_ENABLE_VULKAN": "ON"
+            }
+        },
+        {
+            "name": "linux-opengl-bench",
+            "displayName": "Linux OpenGL — Benchmarks (Release)",
+            "description": "Release build with OpenGL backend and CPU benchmarks",
+            "inherits": ["base", "benchmark"],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
+            "cacheVariables": {
+                "SNAP_RHI_ENABLE_OPENGL": "ON"
+            }
+        },
+        {
+            "name": "windows-vulkan-bench",
+            "displayName": "Windows Vulkan — Benchmarks (Release)",
+            "description": "Release build with Vulkan backend and CPU benchmarks",
+            "inherits": ["base", "benchmark"],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "SNAP_RHI_ENABLE_VULKAN": "ON"
+            }
+        },
+        {
+            "name": "windows-opengl-bench",
+            "displayName": "Windows OpenGL — Benchmarks (Release)",
+            "description": "Release build with OpenGL backend and CPU benchmarks",
+            "inherits": ["base", "benchmark"],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "SNAP_RHI_ENABLE_OPENGL": "ON"
+            }
         }
     ],
     "buildPresets": [
@@ -783,6 +895,41 @@
             "name": "windows-vs-opengl-demo",
             "configurePreset": "windows-vs-opengl-demo",
             "configuration": "Debug"
+        },
+        {
+            "name": "macos-metal-bench",
+            "configurePreset": "macos-metal-bench",
+            "configuration": "Release"
+        },
+        {
+            "name": "macos-vulkan-bench",
+            "configurePreset": "macos-vulkan-bench",
+            "configuration": "Release"
+        },
+        {
+            "name": "macos-opengl-bench",
+            "configurePreset": "macos-opengl-bench",
+            "configuration": "Release"
+        },
+        {
+            "name": "linux-vulkan-bench",
+            "configurePreset": "linux-vulkan-bench",
+            "configuration": "Release"
+        },
+        {
+            "name": "linux-opengl-bench",
+            "configurePreset": "linux-opengl-bench",
+            "configuration": "Release"
+        },
+        {
+            "name": "windows-vulkan-bench",
+            "configurePreset": "windows-vulkan-bench",
+            "configuration": "Release"
+        },
+        {
+            "name": "windows-opengl-bench",
+            "configurePreset": "windows-opengl-bench",
+            "configuration": "Release"
         }
     ]
 }

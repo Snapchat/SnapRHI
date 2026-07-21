@@ -2,10 +2,12 @@
 
 #include "snap/rhi/backend/opengl/Device.hpp"
 
+#include "snap/rhi/common/SafetyChecks.h"
 #include "snap/rhi/common/Throw.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstring>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -41,29 +43,39 @@ std::string buildDefineValue(const snap::rhi::SpecializationInfo& specialization
     const auto& specConstInfo = specializationInfo.pMapEntries[idx];
     const uint8_t* pData = static_cast<const uint8_t*>(specializationInfo.pData) + specConstInfo.offset;
 
+    auto loadValue = [pData]<typename T>() {
+        T value;
+        std::memcpy(&value, pData, sizeof(T));
+        return value;
+    };
+
     switch (specConstInfo.format) {
         case snap::rhi::SpecializationConstantFormat::Bool32: {
-            assert(specConstInfo.offset + sizeof(uint32_t) <= specializationInfo.dataSize);
-            const bool boolValue = *reinterpret_cast<const uint32_t*>(pData);
+            assert(specConstInfo.offset <= specializationInfo.dataSize &&
+                   specializationInfo.dataSize - specConstInfo.offset >= sizeof(uint32_t));
+            const bool boolValue = loadValue.template operator()<uint32_t>() != 0;
             return std::to_string(static_cast<uint32_t>(boolValue));
         }
 
         case snap::rhi::SpecializationConstantFormat::Float: {
-            assert(specConstInfo.offset + sizeof(float) <= specializationInfo.dataSize);
+            assert(specConstInfo.offset <= specializationInfo.dataSize &&
+                   specializationInfo.dataSize - specConstInfo.offset >= sizeof(float));
             std::ostringstream out;
             out.precision(12);
-            out << std::fixed << *reinterpret_cast<const float*>(pData);
+            out << std::fixed << loadValue.template operator()<float>();
             return out.str();
         }
 
         case snap::rhi::SpecializationConstantFormat::Int32: {
-            assert(specConstInfo.offset + sizeof(int32_t) <= specializationInfo.dataSize);
-            return std::to_string(*reinterpret_cast<const int32_t*>(pData));
+            assert(specConstInfo.offset <= specializationInfo.dataSize &&
+                   specializationInfo.dataSize - specConstInfo.offset >= sizeof(int32_t));
+            return std::to_string(loadValue.template operator()<int32_t>());
         }
 
         case snap::rhi::SpecializationConstantFormat::UInt32: {
-            assert(specConstInfo.offset + sizeof(uint32_t) <= specializationInfo.dataSize);
-            return std::to_string(*reinterpret_cast<const uint32_t*>(pData));
+            assert(specConstInfo.offset <= specializationInfo.dataSize &&
+                   specializationInfo.dataSize - specConstInfo.offset >= sizeof(uint32_t));
+            return std::to_string(loadValue.template operator()<uint32_t>());
         }
 
         default:
@@ -82,6 +94,13 @@ GLuint createShaderFromSource(const snap::rhi::backend::opengl::Profile& gl,
     for (size_t i = 0; i < source.size(); ++i) {
         shaderSources[i] = source[i].data();
         shaderLength[i] = static_cast<GLint>(source[i].length());
+
+        SNAP_RHI_REPORT(gl.getDevice()->getValidationLayer(),
+                        snap::rhi::ReportLevel::Debug,
+                        snap::rhi::ValidationTag::ShaderModuleOp,
+                        "Shader source code block %zu:\n%s\n",
+                        i,
+                        source[i].data());
     }
 
     GLuint shader = gl.createShader(glShaderType[static_cast<uint8_t>(type)]);
@@ -97,8 +116,7 @@ std::variant<GLuint, std::string> validateShaderCompileStatus(const snap::rhi::b
     const auto& validationLayer = gl.getDevice()->getValidationLayer();
 
     const bool isOK = isShaderCompiled(gl, shader);
-    std::string log =
-        (snap::rhi::backend::common::enableSlowSafetyChecks() || !isOK) ? getShaderStatusLog(gl, shader) : "";
+    std::string log = (snap::rhi::common::enableSlowSafetyChecks() || !isOK) ? getShaderStatusLog(gl, shader) : "";
 
     if (!log.empty()) {
         SNAP_RHI_REPORT(validationLayer,

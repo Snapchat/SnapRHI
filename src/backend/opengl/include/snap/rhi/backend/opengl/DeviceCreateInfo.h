@@ -3,6 +3,7 @@
 #include "snap/rhi/DeviceCreateInfo.h"
 #include "snap/rhi/EnumOps.h"
 #include "snap/rhi/backend/opengl/DeviceContextCreateInfo.h"
+#include "snap/rhi/common/OS.h"
 #include <OpenGL/runtime.h>
 
 namespace snap::rhi::backend::opengl {
@@ -10,15 +11,14 @@ constexpr bool isApiVersionGLES(gl::APIVersion version) {
     return version >= gl::APIVersion::GL_ES_START && version <= gl::APIVersion::GL_ES_END;
 }
 
-enum class GLFramebufferPoolOption {
-    None = 0,
-
-    FBOPool_64,
-    FBOPool_32,
-    FBOPool_16,
-    FBOPool_8,
-};
-SNAP_RHI_DEFINE_ENUM_OPS(GLFramebufferPoolOption);
+// Conservative API version for internally-created GL contexts.
+constexpr gl::APIVersion getDefaultDeviceApiVersion() {
+#if (SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED()) && !SNAP_RHI_OS_ANDROID()
+    return gl::APIVersion::GL41;
+#else
+    return gl::APIVersion::GLES30;
+#endif
+}
 
 enum class GLCommandQueueErrorCheckOptions {
     EnableAllGLErrorChecks = 0,
@@ -72,8 +72,6 @@ struct DeviceCreateInfo {
 
     snap::rhi::backend::opengl::DeviceResourcesOptions deviceResourcesAllocateOption =
         snap::rhi::backend::opengl::DeviceResourcesOptions::None;
-    snap::rhi::backend::opengl::GLFramebufferPoolOption framebufferPoolOptions =
-        snap::rhi::backend::opengl::GLFramebufferPoolOption::None;
     snap::rhi::backend::opengl::GLCommandQueueErrorCheckOptions commandQueueErrorCheckOptions =
         snap::rhi::backend::opengl::GLCommandQueueErrorCheckOptions::EnableAllGLErrorChecks;
     snap::rhi::backend::opengl::GLPBOOptions glPBOOptions = snap::rhi::backend::opengl::GLPBOOptions::None;

@@ -1,5 +1,6 @@
 #include "snap/rhi/backend/metal/Buffer.h"
 #include "snap/rhi/backend/metal/Device.h"
+#include "snap/rhi/backend/metal/MetalFeatureSupport.h"
 
 namespace {
 MTLResourceOptions getResourceOption(const snap::rhi::BufferCreateInfo& info) {
@@ -39,9 +40,7 @@ Buffer::Buffer(Device* mtlDevice, const snap::rhi::BufferCreateInfo& info) : sna
         dataPtr = static_cast<std::byte*>([buffer contents]);
     }
 
-    if (@available(macOS 13.00, ios 16.0, *)) {
-        gpuAddress = buffer.gpuAddress;
-    }
+    gpuAddress = bufferGpuAddress(buffer);
 }
 
 const id<MTLBuffer>& Buffer::getBuffer() const {
@@ -58,7 +57,7 @@ void Buffer::unmap() {}
 void Buffer::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    buffer.label = [NSString stringWithUTF8String:label.data()];
+    buffer.label = [NSString stringWithUTF8String:std::string(label).c_str()];
 #endif
 }
 

@@ -5,9 +5,8 @@
 
 namespace snap::rhi::backend::metal {
 class Device;
-class Profile;
 
-class API_AVAILABLE(macos(10.15), ios(14.0)) QueryPool final : public snap::rhi::QueryPool {
+class API_AVAILABLE(macos(11.0), ios(14.0)) QueryPool final : public snap::rhi::QueryPool {
 public:
     QueryPool(snap::rhi::backend::metal::Device* device,
               const snap::rhi::QueryPoolCreateInfo& info,
@@ -19,7 +18,18 @@ public:
                                        std::span<std::chrono::nanoseconds> queries,
                                        std::span<bool> availabilities) override;
 
+    /**
+     * @brief Counter sample buffer backing this pool.
+     *
+     * Encoders attach this to a pass descriptor's sample-buffer attachments to record timestamps at
+     * the start/end of an encoding scope.
+     */
+    const id<MTLCounterSampleBuffer>& getSampleBuffer() const {
+        return sampleBuffer;
+    }
+
 private:
-    id<MTLCounterSampleBuffer> sampler = nil;
+    id<MTLCounterSampleBuffer> sampleBuffer = nil;
+    double nsPerGpuTick = 1.0;
 };
 } // namespace snap::rhi::backend::metal

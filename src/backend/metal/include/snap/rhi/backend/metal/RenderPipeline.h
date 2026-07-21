@@ -33,7 +33,11 @@ public:
                    const snap::rhi::RenderPipelineCreateInfo& info,
                    const snap::rhi::reflection::RenderPipelineInfo& reflectionInfo,
                    const id<MTLRenderPipelineState>& state);
-    ~RenderPipeline() override = default;
+    ~RenderPipeline() override {
+        if (asyncFuture.valid()) {
+            asyncFuture.wait();
+        }
+    }
 
     const id<MTLRenderPipelineState>& getRenderPipeline() const;
     const id<MTLDepthStencilState>& getDepthStencilState() const;
@@ -45,7 +49,9 @@ private:
     void sync() const;
 
     mutable std::once_flag syncFlag;
-    mutable std::future<void> asyncFuture;
+    // shared_future keeps the failure state observable: a failed creation rethrows on every sync(), not just the
+    // first, because std::call_once retries after an exceptional execution.
+    mutable std::shared_future<void> asyncFuture;
     std::promise<void> asyncPromise;
     const snap::rhi::backend::common::ValidationLayer& validationLayer;
 

@@ -12,9 +12,7 @@
 
 namespace snap::rhi {
 /**
- * @brief Identifies a set of texture subresources for copy/blit operations.
- *
- * This is a simplified variant of Vulkan's `VkImageSubresourceLayers` used by SnapRHI for copy commands.
+ * @brief Identifies the texture subresource (mip level) targeted by copy/blit operations.
  */
 struct TextureSubresourceLayers {
     uint32_t mipLevel = 0;
@@ -24,18 +22,12 @@ struct TextureSubresourceLayers {
  * @brief Describes a copy between a buffer and a texture.
  *
  * Used by `BlitCommandEncoder::copyBufferToTexture()` and `BlitCommandEncoder::copyTextureToBuffer()`.
- *
- * ## Backend notes
- * - Vulkan maps this to `VkBufferImageCopy`. The `bufferOffset` must be 4-byte aligned.
- * - Metal maps this to `MTLBlitCommandEncoder` buffer-texture copy calls.
- * - OpenGL uses readback/upload paths (often via `glReadPixels` / staging) and interprets `bufferOffset` as a byte
- *   offset into mapped CPU memory when PBOs aren't used.
  */
 struct BufferTextureCopy {
     /**
      * @brief Byte offset in the source/destination buffer.
      *
-     * @note Vulkan requires this to be a multiple of 4.
+     * Must be a multiple of 4.
      */
     uint64_t bufferOffset = 0;
 
@@ -59,8 +51,8 @@ struct BufferTextureCopy {
      *
      * @note Meaning depends on texture type:
      * - For `Texture3D`, this is the stride between Z-slices.
-     * - For `Texture2DArray` / `TextureCubemap`, backends typically copy slice-by-slice and increment
-     *   `bufferOffset` by `bytesPerSlice` per array layer / cube face.
+     * - For `Texture2DArray` / `TextureCubemap`, this is the stride between consecutive array layers / cube faces
+     *   in buffer memory.
      */
     uint64_t bytesPerSlice = 0;
 
@@ -87,8 +79,6 @@ struct BufferTextureCopy {
 
 /**
  * @brief Describes a buffer-to-buffer copy region.
- *
- * Corresponds to Vulkan's `VkBufferCopy`.
  */
 struct BufferCopy {
     /** @brief Byte offset in the source buffer. */
@@ -103,8 +93,6 @@ struct BufferCopy {
 
 /**
  * @brief Describes a texture-to-texture copy region.
- *
- * Corresponds to Vulkan's `VkImageCopy`.
  */
 struct TextureCopy {
     TextureSubresourceLayers srcSubresource{};

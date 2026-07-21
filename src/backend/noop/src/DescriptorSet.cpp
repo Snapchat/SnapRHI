@@ -13,12 +13,19 @@ void DescriptorSet::reset() {}
 void DescriptorSet::bindUniformBuffer(const uint32_t binding,
                                       snap::rhi::Buffer* buffer,
                                       const uint64_t offset,
-                                      const uint64_t range) {
+                                      const uint64_t range,
+                                      uint32_t /*arrayElement*/) {
     SNAP_RHI_VALIDATE(validationLayer,
                       offset % device->getCapabilities().minUniformBufferOffsetAlignment == 0,
                       snap::rhi::ReportLevel::Error,
                       snap::rhi::ValidationTag::DescriptorSetOp,
                       "[DescriptorSet::bindUniformBuffer] wrong @offset alignment.");
+
+    SNAP_RHI_VALIDATE(validationLayer,
+                      buffer,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::DescriptorSetOp,
+                      "[DescriptorSet::bindUniformBuffer] buffer is nullptr.");
 
     const auto& bufferInfo = buffer->getCreateInfo();
     SNAP_RHI_VALIDATE(validationLayer,
@@ -32,7 +39,14 @@ void DescriptorSet::bindUniformBuffer(const uint32_t binding,
 void DescriptorSet::bindStorageBuffer(const uint32_t binding,
                                       snap::rhi::Buffer* buffer,
                                       const uint64_t offset,
-                                      const uint64_t range) {
+                                      const uint64_t range,
+                                      uint32_t /*arrayElement*/) {
+    SNAP_RHI_VALIDATE(validationLayer,
+                      buffer,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::DescriptorSetOp,
+                      "[DescriptorSet::bindStorageBuffer] buffer is nullptr.");
+
     const auto& bufferInfo = buffer->getCreateInfo();
     SNAP_RHI_VALIDATE(validationLayer,
                       (bufferInfo.bufferUsage & snap::rhi::BufferUsage::StorageBuffer) ==
@@ -47,7 +61,10 @@ void DescriptorSet::bindStorageBuffer(const uint32_t binding,
                       "[DescriptorSet::bindStorageBuffer] offset must be lower than buffer size");
 }
 
-void DescriptorSet::bindTexture(const uint32_t binding, snap::rhi::Texture* texture) {
+void DescriptorSet::bindTexture(const uint32_t binding,
+                                snap::rhi::Texture* texture,
+                                snap::rhi::TextureLayout /*layout*/,
+                                uint32_t /*arrayElement*/) {
     SNAP_RHI_VALIDATE(validationLayer,
                       texture,
                       snap::rhi::ReportLevel::Error,
@@ -62,7 +79,11 @@ void DescriptorSet::bindTexture(const uint32_t binding, snap::rhi::Texture* text
                       "[DescriptorSet::bindTexture] textureUsage should contain TextureUsage::Sampled bit.");
 }
 
-void DescriptorSet::bindStorageTexture(const uint32_t binding, snap::rhi::Texture* texture, uint32_t mipLevel) {
+void DescriptorSet::bindStorageTexture(const uint32_t binding,
+                                       snap::rhi::Texture* texture,
+                                       uint32_t mipLevel,
+                                       snap::rhi::TextureLayout /*layout*/,
+                                       uint32_t /*arrayElement*/) {
     SNAP_RHI_VALIDATE(validationLayer,
                       (texture->getCreateInfo().textureUsage & snap::rhi::TextureUsage::Storage) ==
                           snap::rhi::TextureUsage::Storage,
@@ -71,7 +92,7 @@ void DescriptorSet::bindStorageTexture(const uint32_t binding, snap::rhi::Textur
                       "[DescriptorSet::bindStorageTexture] textureUsage should contain TextureUsage::Storage bit.");
 }
 
-void DescriptorSet::bindSampler(const uint32_t binding, snap::rhi::Sampler* sampler) {}
+void DescriptorSet::bindSampler(const uint32_t binding, snap::rhi::Sampler* sampler, uint32_t /*arrayElement*/) {}
 
-void DescriptorSet::updateDescriptorSet(std::span<snap::rhi::Descriptor> descriptorWrites) {}
+void DescriptorSet::updateDescriptorSet(std::span<const snap::rhi::Descriptor> descriptorWrites) {}
 } // namespace snap::rhi::backend::noop

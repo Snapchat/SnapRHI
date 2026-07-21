@@ -20,18 +20,15 @@ class Device;
 /**
  * @brief A collection of shader entry points compiled as a single library.
  *
- * A ShaderLibrary represents a backend-specific shader module/library container that can provide multiple entry points
- * (vertex/fragment/compute, etc.) depending on the backend.
+ * A ShaderLibrary is a container that can provide multiple shader entry points (vertex/fragment/compute, etc.).
  *
  * Creation:
  * - Created via `snap::rhi::Device::createShaderLibrary()`.
- * - Backends differ in what `ShaderLibraryCreateFlag` values they support:
- *   - Vulkan typically supports only `CompileFromBinary` (SPIR-V).
- *   - OpenGL typically supports only `CompileFromSource` (GLSL source).
- *   - Metal may support both source and binary libraries.
+ * - Which `ShaderLibraryCreateFlag` values (source vs. precompiled binary) are accepted — and the expected payload
+ *   format — depends on the active backend; see `snap::rhi::ShaderLibraryCreateInfo::code`.
  *
  * Reflection:
- * - Some backends populate entry point reflection (names, stages, specialization constants).
+ * - When available, entry point reflection (names, stages, specialization constants) is populated at creation time.
  * - If reflection is not available, `getReflectionInfo()` returns an empty optional.
  */
 class ShaderLibrary : public snap::rhi::DeviceChild {

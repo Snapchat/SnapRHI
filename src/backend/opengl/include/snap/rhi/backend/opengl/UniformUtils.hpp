@@ -33,7 +33,7 @@ PipelineTextureDescription buildTextureDesc(const PipelineNativeInfo& pipelineNa
                                             const snap::rhi::opengl::PipelineInfo* pipelineInfo,
                                             std::vector<snap::rhi::reflection::DescriptorSetInfo>& physicalReflection);
 PipelineSamplerDescription buildSamplerDesc(const PipelineNativeInfo& pipelineNativeInfo,
-                                            const RenderPipelineConfigurationInfo& renderPipelineInfo,
+                                            const snap::rhi::opengl::PipelineInfo* pipelineInfo,
                                             std::vector<snap::rhi::reflection::DescriptorSetInfo>& physicalReflection,
                                             const PipelineTextureDescription& texInfo);
 PipelineImageDescription buildImageDesc(const PipelineNativeInfo& pipelineNativeInfo,

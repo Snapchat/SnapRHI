@@ -51,7 +51,7 @@ namespace snap::rhi::backend::common {
 Device::Device(const DeviceCreateInfo& info)
     : snap::rhi::Device(info), validationLayer(info.enabledTags, info.enabledReportLevel) {}
 
-Device::~Device() noexcept(false) {
+Device::~Device() noexcept {
     SNAP_RHI_REPORT(validationLayer,
                     snap::rhi::ReportLevel::Info,
                     snap::rhi::ValidationTag::DestroyOp,
@@ -59,10 +59,10 @@ Device::~Device() noexcept(false) {
 
     {
         SNAP_RHI_VALIDATE(validationLayer,
-                          deviceResourceRegistry.empty(),
-                          snap::rhi::ReportLevel::CriticalError,
+                          liveResourceTracker.empty(),
+                          snap::rhi::ReportLevel::Error,
                           snap::rhi::ValidationTag::DestroyOp,
-                          "[snap::rhi::backend::common::~Device] @deviceResourceRegistry is not empty! All Snap "
+                          "[snap::rhi::backend::common::~Device] live resources remain! All Snap "
                           "Graphics resources must "
                           "be destroyed before destroying snap::rhi::Device.");
     }
@@ -78,9 +78,13 @@ snap::rhi::CommandQueue* Device::getCommandQueue(const uint32_t queueFamilyIndex
                           (queueIndex < commandQueues[queueFamilyIndex].size()),
                       snap::rhi::ReportLevel::Error,
                       snap::rhi::ValidationTag::CommandQueueOp,
-                      "[common::Device::getCommandQueue] queueFamilyIndex{%d}, queueIndex{%d}",
+                      "[common::Device::getCommandQueue] queueFamilyIndex{%u}, queueIndex{%u}",
                       queueFamilyIndex,
                       queueIndex);
+
+    if (queueFamilyIndex >= commandQueues.size() || queueIndex >= commandQueues[queueFamilyIndex].size()) {
+        return nullptr;
+    }
 
     return commandQueues[queueFamilyIndex][queueIndex].get();
 }
@@ -103,16 +107,65 @@ void Device::validateTextureCreation(const snap::rhi::TextureCreateInfo& info) {
                       static_cast<uint32_t>(info.format));
 }
 
+bool Device::validateCommandBufferCreation(const snap::rhi::CommandBufferCreateInfo& info) {
+    const bool hasPool = info.commandPool != nullptr;
+    SNAP_RHI_VALIDATE(validationLayer,
+                      hasPool,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::CommandBufferOp,
+                      "[Device::createCommandBuffer] commandPool is nullptr");
+
+    const bool poolBelongsToDevice = hasPool && info.commandPool->getDevice() == this;
+    SNAP_RHI_VALIDATE(validationLayer,
+                      !hasPool || poolBelongsToDevice,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::CommandBufferOp,
+                      "[Device::createCommandBuffer] commandPool was created by a different device");
+    return hasPool && poolBelongsToDevice;
+}
+
+bool Device::validateCommandPoolCreation(const snap::rhi::CommandPoolCreateInfo& info) {
+    const bool hasQueue = info.commandQueue != nullptr;
+    SNAP_RHI_VALIDATE(validationLayer,
+                      hasQueue,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::CreateOp,
+                      "[Device::createCommandPool] commandQueue is nullptr");
+
+    const bool queueBelongsToDevice = hasQueue && info.commandQueue->getDevice() == this;
+    SNAP_RHI_VALIDATE(validationLayer,
+                      !hasQueue || queueBelongsToDevice,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::CreateOp,
+                      "[Device::createCommandPool] commandQueue was created by a different device");
+
+    SNAP_RHI_VALIDATE(validationLayer,
+                      info.maxCommandBuffers > 0,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::CreateOp,
+                      "[Device::createCommandPool] maxCommandBuffers must be greater than zero");
+
+    const bool hasOnlyKnownFlags = (info.commandPoolCreateFlags & ~snap::rhi::CommandPoolCreateFlags::All) ==
+                                   snap::rhi::CommandPoolCreateFlags::None;
+    SNAP_RHI_VALIDATE(validationLayer,
+                      hasOnlyKnownFlags,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::CreateOp,
+                      "[Device::createCommandPool] commandPoolCreateFlags contains unknown bits");
+
+    return hasQueue && queueBelongsToDevice && info.maxCommandBuffers > 0 && hasOnlyKnownFlags;
+}
+
 DeviceMemorySnapshot Device::captureMemorySnapshot() const {
     DeviceMemorySnapshot snapshot{};
 
     std::unordered_map<snap::rhi::ResourceType, size_t> cpuGroupIndexByType;
     std::unordered_map<snap::rhi::ResourceType, size_t> gpuGroupIndexByType;
 
-    deviceResourceRegistry.for_each([&](const std::weak_ptr<snap::rhi::DeviceChild>& weakResource) {
+    for (const auto& weakResource : getLiveResourceSnapshot()) {
         const auto resource = weakResource.lock();
         if (!resource) {
-            return;
+            continue;
         }
 
         const snap::rhi::ResourceType type = resource->getResourceType();
@@ -121,7 +174,7 @@ DeviceMemorySnapshot Device::captureMemorySnapshot() const {
 
         appendDomainEntry(snapshot.cpu, cpuGroupIndexByType, type, cpuBytes, weakResource);
         appendDomainEntry(snapshot.gpu, gpuGroupIndexByType, type, gpuBytes, weakResource);
-    });
+    }
 
     snapshot.gpu.totalSizeInBytes = std::max(snapshot.gpu.totalSizeInBytes, getGPUMemoryUsage());
     snapshot.cpu.totalSizeInBytes = std::max(snapshot.cpu.totalSizeInBytes, getCPUMemoryUsage());

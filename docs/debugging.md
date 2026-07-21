@@ -185,6 +185,8 @@ info.enabledReportLevel = snap::rhi::ReportLevel::Warning;
 
 > **Note:** Runtime tags are ANDed with compile-time tags. A validation check runs only if **both** the CMake option and the `DeviceCreateInfo` tag are enabled.
 
+> **Exception:** `ReportLevel::CriticalError` reports bypass all filtering — they are compiled into every configuration and always throw, regardless of the enabled tags and report level. Backends use this level for unrecoverable failures such as the driver refusing to create an object.
+
 ### 2.3 DebugMessenger — Receiving Validation Messages
 
 Register a callback to receive validation messages at runtime:
@@ -332,7 +334,7 @@ encoder->endEncoding();
 Backend mapping:
 - **Metal:** `-[MTLCommandEncoder pushDebugGroup:]` / `popDebugGroup`
 - **OpenGL:** Recorded into command stream via KHR_debug
-- **Vulkan:** Placeholder for `vkCmdBeginDebugUtilsLabelEXT` (not yet implemented)
+- **Vulkan:** `vkCmdBeginDebugUtilsLabelEXT` / `vkCmdEndDebugUtilsLabelEXT` via `VK_EXT_debug_utils`
 
 > **Rule:** Every `beginDebugGroup()` must have a matching `endDebugGroup()`.
 

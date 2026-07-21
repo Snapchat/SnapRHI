@@ -9,7 +9,6 @@
 #include <mutex>
 #include <snap/rhi/common/Platform.h>
 #include <string>
-#include <thread>
 
 #if SNAP_RHI_OS_ANDROID()
 #include <android/log.h>
@@ -43,15 +42,13 @@ void vlog(Level level, const char* fmt, va_list ap) {
         return;
     }
 
-    static std::mutex m; // protects stderr / platform logging sequence
+    static std::mutex m; // protects platform logging so multi-chunk messages stay atomic
 
 #if SNAP_RHI_OS_ANDROID()
-    // Android log buffer has per-line limits (~4K). Chunk long messages to avoid truncation.
-    constexpr size_t kChunkSize = 3800; // leave headroom for tag & metadata
-    size_t offset = 0;
-    while (offset < msg.size()) {
-        size_t len = std::min(kChunkSize, msg.size() - offset);
-        std::string_view slice(msg.data() + offset, len);
+    {
+        std::lock_guard<std::mutex> lock(m);
+        // Android log buffer has per-line limits (~4K). Chunk long messages to avoid truncation.
+        constexpr size_t kChunkSize = 3000; // leave headroom for tag & metadata
         int prio = ANDROID_LOG_INFO;
         switch (level) {
             case Level::Verbose:
@@ -73,13 +70,13 @@ void vlog(Level level, const char* fmt, va_list ap) {
                 prio = ANDROID_LOG_INFO;
                 break;
         }
-        // Use SnapRHI tag for consistency.
-        __android_log_print(prio, "SnapRHI", "%.*s", static_cast<int>(slice.size()), slice.data());
-        offset += len;
-    }
-    // Mirror to stderr as one combined output while holding mutex (useful for test capture).
-    {
-        std::lock_guard<std::mutex> lock(m);
+        for (size_t offset = 0; offset < msg.size(); offset += kChunkSize) {
+            size_t len = std::min(kChunkSize, msg.size() - offset);
+            std::string_view slice(msg.data() + offset, len);
+            // Use SnapRHI tag for consistency.
+            __android_log_print(prio, "SnapRHI", "%.*s", static_cast<int>(slice.size()), slice.data());
+        }
+        // Mirror to stderr as one combined output (useful for test capture).
         std::fprintf(stderr, "[%s]%s\n", level_to_str(level), msg.c_str());
         std::fflush(stderr);
     }
@@ -89,8 +86,6 @@ void vlog(Level level, const char* fmt, va_list ap) {
         FILE* out = (level == Level::Error || level == Level::Warn) ? stderr : stdout;
         std::fprintf(out, "[%s] %s\n", level_to_str(level), msg.c_str());
         std::fflush(out);
-    }
-    {
         // OutputDebugString has length limits too; chunk if extremely large.
         constexpr size_t kChunkSize = 16000; // generous; Windows typical limit ~32K
         for (size_t off = 0; off < msg.size(); off += kChunkSize) {

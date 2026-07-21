@@ -1,6 +1,7 @@
 #include "snap/rhi/backend/opengl/ProgramUtils.hpp"
 #include "snap/rhi/backend/opengl/Device.hpp"
 #include "snap/rhi/backend/opengl/PipelineCache.hpp"
+#include "snap/rhi/common/SafetyChecks.h"
 
 namespace {
 std::string getProgramStatusLog(const snap::rhi::backend::opengl::Profile& gl, const GLuint program) {
@@ -57,13 +58,13 @@ GLuint createProgramFromShaders(const Profile& gl,
     }
 
     if (isOK) {
+        if (isProgramBinaryRetrievable && gl.getFeatures().isProgramBinarySupported) {
+            gl.programParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+        }
+
         {
             SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(gl.getDevice(), "[createProgram][linkProgram]");
             gl.linkProgram(program);
-        }
-
-        if (isProgramBinaryRetrievable && gl.getFeatures().isProgramBinarySupported) {
-            gl.programParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
         }
     }
 
@@ -110,7 +111,7 @@ std::variant<GLuint, std::string> validateProgramLinkStatus(const Profile& gl,
         isOK = checkProgramStatus(gl, program);
 
         std::string log =
-            (snap::rhi::backend::common::enableSlowSafetyChecks() || !isOK) ? getProgramStatusLog(gl, program) : "";
+            (snap::rhi::common::enableSlowSafetyChecks() || !isOK) ? getProgramStatusLog(gl, program) : "";
         if (!log.empty()) {
             SNAP_RHI_REPORT(validationLayer,
                             snap::rhi::ReportLevel::Warning,

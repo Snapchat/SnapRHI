@@ -20,13 +20,15 @@
 #include <cstring>
 #include <vector>
 
-#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() || SNAP_RHI_OS_ANDROID()
+#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() ||                  \
+    SNAP_RHI_OS_ANDROID()
 
 TEST_CASE("ComputeCommandEncoder — Pipeline creation", "[api][compute][pipeline]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         // Compute requires StorageBuffer support
         if (!ctx->device->getCapabilities().isShaderStorageBufferSupported) {
@@ -72,7 +74,8 @@ TEST_CASE("ComputeCommandEncoder — Dispatch and SSBO readback", "[api][compute
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         // Compute requires StorageBuffer support
         if (!ctx->device->getCapabilities().isShaderStorageBufferSupported) {
@@ -81,7 +84,8 @@ TEST_CASE("ComputeCommandEncoder — Dispatch and SSBO readback", "[api][compute
         }
 
         auto shaders = test_harness::createComputeShaders(ctx->device.get());
-        if (!shaders) continue;
+        if (!shaders)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             constexpr uint32_t kElements = 64;
@@ -133,21 +137,19 @@ TEST_CASE("ComputeCommandEncoder — Dispatch and SSBO readback", "[api][compute
             ds->bindStorageBuffer(0, ssbo.get());
 
             // Dispatch
-            auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
             auto* computeEncoder = cmdBuf->getComputeCommandEncoder();
             computeEncoder->beginEncoding();
             computeEncoder->bindComputePipeline(pipeline.get());
-            computeEncoder->bindDescriptorSet(0, ds.get(), {});
+            computeEncoder->bindDescriptorSet(0, pipelineLayout.get(), ds.get(), {});
             computeEncoder->dispatch(1, 1, 1); // 1 workgroup of 64 threads
             computeEncoder->endEncoding();
 
-            ctx->commandQueue->submitCommandBuffer(
-                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
             // Verify: data[idx] = idx * 42 + 7
             {
-                auto* mapped = reinterpret_cast<const uint32_t*>(
-                    ssbo->map(snap::rhi::MemoryAccess::Read, 0, kBufSize));
+                auto* mapped = reinterpret_cast<const uint32_t*>(ssbo->map(snap::rhi::MemoryAccess::Read, 0, kBufSize));
                 REQUIRE(mapped != nullptr);
                 for (uint32_t i = 0; i < kElements; ++i) {
                     uint32_t expected = i * 42u + 7u;
@@ -158,6 +160,79 @@ TEST_CASE("ComputeCommandEncoder — Dispatch and SSBO readback", "[api][compute
                 }
                 ssbo->unmap();
             }
+        }
+    }
+}
+
+// Verifies that pipelineBarrier accepts both `DependencyFlags::ByRegion`
+// and `DependencyFlags::None`. Exercises the API surface only — neither
+// variant should throw on a backend that supports compute.
+TEST_CASE("ComputeCommandEncoder — pipelineBarrier accepts ByRegion and None flags", "[api][compute][barrier]") {
+    auto apis = test_harness::getAvailableAPIs();
+    for (const auto& api : apis) {
+        auto ctx = test_harness::createTestContext(api);
+        if (!ctx)
+            continue;
+
+        if (!ctx->device->getCapabilities().isShaderStorageBufferSupported) {
+            WARN("StorageBuffer not supported on " << ctx->apiName << ", skipping barrier test");
+            continue;
+        }
+
+        SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
+            // A tiny SSBO just so we have something to name in the buffer barrier.
+            snap::rhi::BufferCreateInfo ssboInfo{};
+            ssboInfo.bufferUsage = snap::rhi::BufferUsage::StorageBuffer;
+            ssboInfo.memoryProperties =
+                snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+            ssboInfo.size = 16;
+            auto ssbo = ctx->device->createBuffer(ssboInfo);
+
+            std::array bufBarriers = {
+                snap::rhi::BufferMemoryBarrierInfo{
+                    .srcAccessMask = snap::rhi::AccessFlags::ShaderWrite,
+                    .dstAccessMask = snap::rhi::AccessFlags::ShaderRead | snap::rhi::AccessFlags::ShaderWrite,
+                    .buffer = ssbo.get(),
+                    .offset = 0,
+                    .size = snap::rhi::WholeSize,
+                },
+            };
+
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
+            auto* computeEncoder = cmdBuf->getComputeCommandEncoder();
+            computeEncoder->beginEncoding();
+
+            // ByRegion path.
+            REQUIRE_NOTHROW(computeEncoder->pipelineBarrier(snap::rhi::PipelineStageBits::ComputeShaderBit,
+                                                            snap::rhi::PipelineStageBits::ComputeShaderBit,
+                                                            snap::rhi::DependencyFlags::ByRegion,
+                                                            {},
+                                                            bufBarriers,
+                                                            {}));
+
+            // None (full / global) path.
+            REQUIRE_NOTHROW(computeEncoder->pipelineBarrier(snap::rhi::PipelineStageBits::ComputeShaderBit,
+                                                            snap::rhi::PipelineStageBits::ComputeShaderBit,
+                                                            snap::rhi::DependencyFlags::None,
+                                                            {},
+                                                            bufBarriers,
+                                                            {}));
+
+            std::array<snap::rhi::MemoryBarrierInfo, 9> memoryBarriers{};
+            for (auto& barrier : memoryBarriers) {
+                barrier.srcAccessMask = snap::rhi::AccessFlags::ShaderWrite;
+                barrier.dstAccessMask = snap::rhi::AccessFlags::ShaderRead;
+            }
+            REQUIRE_NOTHROW(computeEncoder->pipelineBarrier(snap::rhi::PipelineStageBits::ComputeShaderBit,
+                                                            snap::rhi::PipelineStageBits::ComputeShaderBit,
+                                                            snap::rhi::DependencyFlags::None,
+                                                            memoryBarriers,
+                                                            {},
+                                                            {}));
+
+            computeEncoder->endEncoding();
+            REQUIRE_NOTHROW(ctx->commandQueue->submitCommandBuffer(
+                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted));
         }
     }
 }

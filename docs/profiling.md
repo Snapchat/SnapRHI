@@ -107,37 +107,75 @@ auto queryPool = device->createQueryPool({.queryCount = 64});
 
 ### 3.3 Recording Timestamps
 
-Timestamps can be recorded from **any encoder type** (render, compute, blit). The `TimestampLocation` parameter specifies whether the timestamp marks the beginning or end of a measurement region:
+There are two ways to record timestamps, with different portability:
+
+1. **Pass-boundary timestamps (portable, recommended).** Supported wherever
+   `QueueFamilyProperties::isTimestampQuerySupported` is true — including Apple Silicon Metal, whose
+   GPUs *only* support stage-boundary sampling. Covered below.
+2. **Inline timestamps (fine-grained).** `CommandEncoder::writeTimestamp(pool, query)` records a
+   timestamp between individual commands, but only where
+   `QueueFamilyProperties::isInlineTimestampWriteSupported` is true (e.g. Vulkan, desktop OpenGL).
+   It is a no-op elsewhere. See §3.3.1.
+
+#### Pass-boundary timestamps
+
+Timestamps are recorded at **encoding-scope boundaries**: when you begin a render, compute, or blit
+encoder, pass a `PassTimestampWrites` naming the query pool and the slots to write at the start and
+end of the scope. The GPU samples a timestamp as the scope begins and as it ends.
 
 ```cpp
-auto commandBuffer = device->createCommandBuffer({.commandQueue = queue});
+auto commandBuffer = device->createCommandBuffer({.commandPool = commandPool.get()});
 
 // Reset queries before reuse (required for Vulkan; no-op on Metal/OpenGL)
 commandBuffer->resetQueryPool(queryPool.get(), 0, 4);
 
-// Render pass timing
+// Render pass timing — timestamps requested via the render pass begin info
+renderPassInfo.timestampWrites = {.queryPool = queryPool.get(),
+                                  .beginningOfPassWriteIndex = 0,
+                                  .endOfPassWriteIndex = 1};
 auto renderEncoder = commandBuffer->getRenderCommandEncoder();
 renderEncoder->beginEncoding(renderPassInfo);
-renderEncoder->writeTimestamp(queryPool.get(), 0, snap::rhi::TimestampLocation::Start);
 // ... draw calls ...
-renderEncoder->writeTimestamp(queryPool.get(), 1, snap::rhi::TimestampLocation::End);
 renderEncoder->endEncoding();
 
-// Compute pass timing
+// Compute pass timing — timestamps requested via the begin overload
 auto computeEncoder = commandBuffer->getComputeCommandEncoder();
-computeEncoder->beginEncoding();
-computeEncoder->writeTimestamp(queryPool.get(), 2, snap::rhi::TimestampLocation::Start);
+computeEncoder->beginEncoding(snap::rhi::PassTimestampWrites{.queryPool = queryPool.get(),
+                                                            .beginningOfPassWriteIndex = 2,
+                                                            .endOfPassWriteIndex = 3});
 // ... dispatch calls ...
-computeEncoder->writeTimestamp(queryPool.get(), 3, snap::rhi::TimestampLocation::End);
 computeEncoder->endEncoding();
 ```
 
-**`TimestampLocation`:**
+**`PassTimestampWrites`:**
 
-| Value | Guarantee |
-|-------|-----------|
-| `Start` | Timestamp recorded *before* subsequent work begins |
-| `End` | Timestamp recorded *after* all previous work has finished |
+| Field | Meaning |
+|-------|---------|
+| `queryPool` | Pool that owns the timestamp slots. `nullptr` disables timestamps for the scope. |
+| `beginningOfPassWriteIndex` | Slot written when the scope begins (before its work), or `TimestampWriteUnused` to skip. |
+| `endOfPassWriteIndex` | Slot written when the scope ends (after its work), or `TimestampWriteUnused` to skip. |
+
+#### 3.3.1 Inline timestamps (fine-grained)
+
+To time a span *between individual commands* rather than a whole scope, call
+`writeTimestamp(pool, query)` on the encoder. Each call records a timestamp once all previously
+recorded commands have completed.
+
+```cpp
+// Guard on the capability — inline writes are a no-op where unsupported.
+if (device->getCapabilities().queueFamilyProperties[0].isInlineTimestampWriteSupported) {
+    blit->beginEncoding();
+    blit->writeTimestamp(queryPool.get(), 0);  // before the copy
+    blit->copyBuffer(src, dst, copies);
+    blit->writeTimestamp(queryPool.get(), 1);  // after the copy
+    blit->endEncoding();
+    // duration = results[1] - results[0]
+}
+```
+
+Supported on Vulkan and desktop OpenGL. **Not** supported on Apple Silicon Metal (GPUs sample only
+at stage boundaries) — `writeTimestamp` is a documented no-op there, so use pass-boundary timestamps
+for portable code and reserve inline writes for finer measurements where the capability is present.
 
 ### 3.4 Retrieving Results
 
@@ -185,20 +223,20 @@ for (int i = 0; i < 4; ++i) {
 
 | Aspect | Vulkan | Metal | OpenGL / OpenGL ES |
 |--------|--------|-------|-------------------|
-| **Capability** | `timestampValidBits > 0` in queue family | Counter sets available | Desktop GL ≥ 3.0 or `GL_ARB_timer_query`; ES 3.0 + `GL_EXT_disjoint_timer_query` |
-| **Pool creation** | `vkCreateQueryPool` (`VK_QUERY_TYPE_TIMESTAMP`) | `MTLCounterSampleBuffer` + resolve buffer | `glGenQueries` |
+| **Capability** | `timestampValidBits > 0` in queue family | Timestamp counter set + stage-boundary counter sampling | Desktop GL ≥ 3.0 or `GL_ARB_timer_query`; ES 3.0 + `GL_EXT_disjoint_timer_query` |
+| **Pool creation** | `vkCreateQueryPool` (`VK_QUERY_TYPE_TIMESTAMP`) | `MTLCounterSampleBuffer` (timestamp counter set) | `glGenQueries` |
 | **Reset** | `vkCmdResetQueryPool` (required each frame) | No-op | No-op |
-| **Write** | `vkCmdWriteTimestamp` | `sampleCountersInBuffer:atSampleIndex:withBarrier:` | `glQueryCounter(GL_TIMESTAMP)` |
-| **Retrieval** | `vkGetQueryPoolResults` → convert via `timestampPeriod` | Read resolved buffer (already nanoseconds) | `glGetQueryObjectui64v` (already nanoseconds) |
-| **Units** | Raw ticks → multiplied by `timestampPeriod` → nanoseconds | Nanoseconds natively | Nanoseconds natively |
+| **Boundary write** | `vkCmdWriteTimestamp` at scope begin/end | Stage-boundary sample-buffer attachment on the pass descriptor | `glQueryCounter(GL_TIMESTAMP)` |
+| **Retrieval** | `vkGetQueryPoolResults` → convert via `timestampPeriod` | `resolveCounterRange:` → convert via GPU↔CPU correlation | `glGetQueryObjectui64v` (already nanoseconds) |
+| **Units** | Raw ticks → multiplied by `timestampPeriod` → nanoseconds | GPU ticks → scaled to nanoseconds via `sampleTimestamps:gpuTimestamp:` | Nanoseconds natively |
 
 ### 3.7 Best Practices
 
 - **Reset before reuse:** Always call `commandBuffer->resetQueryPool()` before writing to queries in a new frame (required for Vulkan, no-op elsewhere)
-- **Don't over-instrument:** Excessive timestamps can impact GPU scheduling. Measure at the pass level, not per-draw-call
+- **Measure at the pass level:** Timestamps are sampled at encoder/pass boundaries, so each scope yields one duration. To time a sub-region, split it into its own encoding scope.
 - **Handle `Disjoint`:** On mobile (especially OpenGL ES), GPU throttling can invalidate timing data. Discard disjoint results from averages
 - **Frame-delay results:** Read query results from N-2 frames to avoid stalling the GPU pipeline
-- **Use pairs:** Always record `Start` and `End` timestamps as a pair for accurate duration measurement
+- **Use pairs:** Always pair `beginningOfPassWriteIndex` and `endOfPassWriteIndex` for accurate duration measurement
 
 ---
 
@@ -419,7 +457,7 @@ adb pull /data/misc/perfetto-traces/trace.pb ./trace.pb
 | Too many draw calls | High CPU, low GPU | Batch geometry, instancing |
 | Shader complexity | Long GPU time per draw | Simplify shaders, reduce ALU |
 | Memory thrashing | Allocation spikes in `captureMemorySnapshot()` | Pool allocations, reuse buffers (see [Performance Design §1.3](performance.md#13-aggressive-resource-pooling-and-reuse)) |
-| Synchronization stalls | CPU waiting on GPU | Double/triple buffer, use `UnretainedResources`, async transfers |
+| Synchronization stalls | CPU waiting on GPU | Double/triple buffer, remove unnecessary waits, use async transfers |
 | Excessive timestamps | Increased GPU command overhead | Reduce query density; measure at pass level, not per-draw |
 
 ---
@@ -484,21 +522,23 @@ if (!caps.queueFamilyProperties[0].isTimestampQuerySupported) {
     return;
 }
 
-// 2. Create pool
+// 2. Create pools
 auto queryPool = device->createQueryPool({.queryCount = 64});
 auto queue = device->getCommandQueue(0, 0);
-auto commandBuffer = device->createCommandBuffer({.commandQueue = queue});
+auto commandPool = device->createCommandPool({.commandQueue = queue, .maxCommandBuffers = 1});
+auto commandBuffer = device->createCommandBuffer({.commandPool = commandPool.get()});
 
-// 3. Record timestamps
+// 3. Record timestamps at the render pass boundaries
 commandBuffer->resetQueryPool(queryPool.get(), 0, 2);
 
+renderPassBeginInfo.timestampWrites = {.queryPool = queryPool.get(),
+                                       .beginningOfPassWriteIndex = 0,
+                                       .endOfPassWriteIndex = 1};
 auto encoder = commandBuffer->getRenderCommandEncoder();
 encoder->beginEncoding(renderPassBeginInfo);
-encoder->writeTimestamp(queryPool.get(), 0, snap::rhi::TimestampLocation::Start);
 encoder->bindRenderPipeline(pipeline.get());
 encoder->bindVertexBuffer(0, vertexBuffer.get(), 0);
 encoder->draw(vertexCount, 0, 1);
-encoder->writeTimestamp(queryPool.get(), 1, snap::rhi::TimestampLocation::End);
 encoder->endEncoding();
 
 // 4. Submit and wait

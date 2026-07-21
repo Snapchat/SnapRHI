@@ -7,11 +7,15 @@
 #include <string_view>
 
 #if SNAP_RHI_OS_WINDOWS()
+#ifndef VK_USE_PLATFORM_WIN32_KHR
 #define VK_USE_PLATFORM_WIN32_KHR 1
+#endif
 #endif
 
 #if SNAP_RHI_OS_APPLE()
-#define VK_USE_PLATFORM_METAL_EXT
+#ifndef VK_USE_PLATFORM_METAL_EXT
+#define VK_USE_PLATFORM_METAL_EXT 1
+#endif
 #endif
 
 #if SNAP_RHI_VULKAN_STATIC_LINK
@@ -27,12 +31,14 @@
 
 namespace snap::rhi::backend::vulkan {
 enum class APIVersion : snap::rhi::APIVersionType {
-    None = 0,
+    None = APIVersionNone,
 
     Vulkan_1_0 = 10,
-    Vulkan_1_1 = 11,
-    Vulkan_1_2 = 12,
-    Vulkan_1_3 = 13,
-    Vulkan_1_4 = 14,
+    Vulkan_1_1,
+    Vulkan_1_2,
+    Vulkan_1_3,
+    Vulkan_1_4,
+
+    Latest = APIVersionLatest
 };
 } // namespace snap::rhi::backend::vulkan

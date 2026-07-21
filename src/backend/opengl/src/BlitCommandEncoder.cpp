@@ -1,404 +1,168 @@
 #include "snap/rhi/backend/opengl/BlitCommandEncoder.hpp"
-#include "snap/rhi/backend/common/CommandBuffer.h"
-#include "snap/rhi/backend/common/Utils.hpp"
 
 #include "snap/rhi/Buffer.hpp"
-#include "snap/rhi/Device.hpp"
 #include "snap/rhi/Texture.hpp"
+#include "snap/rhi/backend/common/CommandBuffer.h"
 #include "snap/rhi/backend/opengl/CommandBuffer.hpp"
 #include "snap/rhi/backend/opengl/Commands.h"
 #include "snap/rhi/backend/opengl/Device.hpp"
+
 #include <algorithm>
-#include <sstream>
 
 namespace snap::rhi::backend::opengl {
+namespace {
+template<typename CommandT, typename RegionT, typename InitializeT>
+void recordCopyCommands(CommandAllocator& commandAllocator,
+                        std::span<const RegionT> regions,
+                        InitializeT&& initialize) {
+    size_t firstRegion = 0;
+    do {
+        auto* cmd = commandAllocator.allocateCommand<CommandT>();
+        initialize(*cmd);
+
+        const size_t regionCount = std::min<size_t>(regions.size() - firstRegion, MaxCopyInfos);
+        std::copy_n(regions.begin() + firstRegion, regionCount, cmd->infos.begin());
+        cmd->infoCount = static_cast<uint32_t>(regionCount);
+        firstRegion += regionCount;
+    } while (firstRegion < regions.size());
+}
+} // namespace
+
 BlitCommandEncoder::BlitCommandEncoder(Device* device, snap::rhi::backend::opengl::CommandBuffer* commandBuffer)
     : BlitCommandEncoderBase(device, commandBuffer) {}
 
 void BlitCommandEncoder::beginEncoding() {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[BlitCommandEncoder][beginEncoding]");
+    timestampWrites = {};
     BlitCommandEncoderBase::onBeginEncoding();
     commandAllocator.allocateCommand<BeginBlitPassCmd>();
+}
+
+void BlitCommandEncoder::beginEncoding(const snap::rhi::PassTimestampWrites& passTimestampWrites) {
+    SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[BlitCommandEncoder][beginEncoding]");
+    BlitCommandEncoderBase::onBeginEncoding();
+    commandAllocator.allocateCommand<BeginBlitPassCmd>();
+    timestampWrites = passTimestampWrites;
+    recordTimestamp(timestampWrites, true);
 }
 
 void BlitCommandEncoder::copyBuffer(snap::rhi::Buffer* srcBuffer,
                                     snap::rhi::Buffer* dstBuffer,
                                     std::span<const BufferCopy> info) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[BlitCommandEncoder][copyBuffer]");
-
     assert(srcBuffer && dstBuffer);
 
-    CopyBufferToBufferCmd* cmd = commandAllocator.allocateCommand<CopyBufferToBufferCmd>();
-
-    cmd->srcBuffer = srcBuffer;
-    cmd->dstBuffer = dstBuffer;
-
-    if (info.size() > MaxCopyInfos) {
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Warning,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "BufferCopy infos count exceeds maximum limit");
-    }
-    cmd->infoCount = std::min((uint32_t)info.size(), MaxCopyInfos);
-    std::copy_n(info.begin(), cmd->infoCount, cmd->infos.begin());
-
+    recordCopyCommands<CopyBufferToBufferCmd>(commandAllocator, info, [srcBuffer, dstBuffer](auto& cmd) {
+        cmd.srcBuffer = srcBuffer;
+        cmd.dstBuffer = dstBuffer;
+    });
     resourceResidencySet.track(srcBuffer);
     resourceResidencySet.track(dstBuffer);
 
-    if (device->getDeviceCreateInfo().enabledReportLevel == snap::rhi::ReportLevel::Debug) {
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "******Executing CopyBufferToBufferCmd******");
-        SNAP_RHI_REPORT(
-            validationLayer, snap::rhi::ReportLevel::Debug, snap::rhi::ValidationTag::CommandBufferOp, "Parameters: ");
-        std::stringstream srcBufferStream;
-        srcBufferStream << "\tsrcBuffer: " << static_cast<const void*>(cmd->srcBuffer);
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        srcBufferStream.str());
-        std::stringstream dstBufferStream;
-        dstBufferStream << "\tdstBuffer: " << static_cast<const void*>(cmd->dstBuffer);
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        dstBufferStream.str());
-        SNAP_RHI_REPORT(
-            validationLayer, snap::rhi::ReportLevel::Debug, snap::rhi::ValidationTag::CommandBufferOp, "\tinfos: ");
-        for (uint32_t idx = 0; idx < cmd->infoCount; ++idx) {
-            auto& element = cmd->infos[idx];
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\tBufferCopy element " + std::to_string(idx));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\tsrcOffset: " + std::to_string(element.srcOffset));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\tdstOffset: " + std::to_string(element.dstOffset));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\tsize: " + std::to_string(element.size));
-        }
-    }
+    SNAP_RHI_REPORT(validationLayer,
+                    snap::rhi::ReportLevel::Debug,
+                    snap::rhi::ValidationTag::CommandBufferOp,
+                    "[OpenGL::BlitCommandEncoder::copyBuffer] src=%p dst=%p regionCount=%zu",
+                    static_cast<void*>(srcBuffer),
+                    static_cast<void*>(dstBuffer),
+                    info.size());
 }
 
 void BlitCommandEncoder::copyBufferToTexture(snap::rhi::Buffer* srcBuffer,
                                              snap::rhi::Texture* dstTexture,
-                                             std::span<const BufferTextureCopy> info) {
+                                             std::span<const BufferTextureCopy> info,
+                                             snap::rhi::TextureLayout /*dstLayout*/) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[BlitCommandEncoder][copyBufferToTexture]");
     assert(srcBuffer && dstTexture);
 
     commandBuffer->tryPreserveInteropTexture(dstTexture);
-
-    CopyBufferToTextureCmd* cmd = commandAllocator.allocateCommand<CopyBufferToTextureCmd>();
-
-    cmd->srcBuffer = srcBuffer;
-    cmd->dstTexture = dstTexture;
-
-    if (info.size() > MaxCopyInfos) {
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Warning,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "BufferTextureCopy count exceeds maximum limit");
-    }
-    cmd->infoCount = std::min((uint32_t)info.size(), MaxCopyInfos);
-    std::copy_n(info.begin(), cmd->infoCount, cmd->infos.begin());
-
+    recordCopyCommands<CopyBufferToTextureCmd>(commandAllocator, info, [srcBuffer, dstTexture](auto& cmd) {
+        cmd.srcBuffer = srcBuffer;
+        cmd.dstTexture = dstTexture;
+    });
     resourceResidencySet.track(srcBuffer);
     resourceResidencySet.track(dstTexture);
 
-    if (device->getDeviceCreateInfo().enabledReportLevel == snap::rhi::ReportLevel::Debug) {
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "******Executing CopyBufferToTextureCmd******");
-        SNAP_RHI_REPORT(
-            validationLayer, snap::rhi::ReportLevel::Debug, snap::rhi::ValidationTag::CommandBufferOp, "Parameters: ");
-        std::stringstream srcBufferStream;
-        srcBufferStream << "\tsrcBuffer: " << static_cast<const void*>(cmd->srcBuffer);
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        srcBufferStream.str());
-        std::stringstream dstTextureStream;
-        dstTextureStream << "\tdstTexture: " << static_cast<const void*>(cmd->dstTexture);
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        dstTextureStream.str());
-        SNAP_RHI_REPORT(
-            validationLayer, snap::rhi::ReportLevel::Debug, snap::rhi::ValidationTag::CommandBufferOp, "\tinfos: ");
-        for (uint32_t idx = 0; idx < cmd->infoCount; ++idx) {
-            auto& element = cmd->infos[idx];
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\tBufferTextureCopy element " + std::to_string(idx));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\tbufferOffset: " + std::to_string(element.bufferOffset));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\ttextureSubresource: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\tmipLevel: " + std::to_string(element.textureSubresource.mipLevel));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\ttextureOffset: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\t(x, y, z): (" + std::to_string(element.textureOffset.x) + ", " +
-                                std::to_string(element.textureOffset.y) + ", " +
-                                std::to_string(element.textureOffset.z) + ")");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\ttextureExtent: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\t(width, height, depth): (" + std::to_string(element.textureExtent.width) + ", " +
-                                std::to_string(element.textureExtent.height) + ", " +
-                                std::to_string(element.textureExtent.depth) + ")");
-        }
-    }
+    SNAP_RHI_REPORT(validationLayer,
+                    snap::rhi::ReportLevel::Debug,
+                    snap::rhi::ValidationTag::CommandBufferOp,
+                    "[OpenGL::BlitCommandEncoder::copyBufferToTexture] src=%p dst=%p regionCount=%zu",
+                    static_cast<void*>(srcBuffer),
+                    static_cast<void*>(dstTexture),
+                    info.size());
 }
 
 void BlitCommandEncoder::copyTextureToBuffer(snap::rhi::Texture* srcTexture,
                                              snap::rhi::Buffer* dstBuffer,
-                                             std::span<const BufferTextureCopy> info) {
+                                             std::span<const BufferTextureCopy> info,
+                                             snap::rhi::TextureLayout /*srcLayout*/) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[BlitCommandEncoder][copyTextureToBuffer]");
     assert(srcTexture && dstBuffer);
 
     commandBuffer->tryPreserveInteropTexture(srcTexture);
-
-    CopyTextureToBufferCmd* cmd = commandAllocator.allocateCommand<CopyTextureToBufferCmd>();
-
-    cmd->srcTexture = srcTexture;
-    cmd->dstBuffer = dstBuffer;
-
-    if (info.size() > MaxCopyInfos) {
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Warning,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "BufferTextureCopy count exceeds maximum limit");
-    }
-    cmd->infoCount = std::min((uint32_t)info.size(), MaxCopyInfos);
-    std::copy_n(info.begin(), cmd->infoCount, cmd->infos.begin());
-
+    recordCopyCommands<CopyTextureToBufferCmd>(commandAllocator, info, [srcTexture, dstBuffer](auto& cmd) {
+        cmd.srcTexture = srcTexture;
+        cmd.dstBuffer = dstBuffer;
+    });
     resourceResidencySet.track(srcTexture);
     resourceResidencySet.track(dstBuffer);
 
-    if (device->getDeviceCreateInfo().enabledReportLevel == snap::rhi::ReportLevel::Debug) {
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "******Executing CopyTextureToBufferCmd******");
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "BlitCommandEncoder label: ");
-        SNAP_RHI_REPORT(
-            validationLayer, snap::rhi::ReportLevel::Debug, snap::rhi::ValidationTag::CommandBufferOp, "Parameters: ");
-        std::stringstream srcTextureStream;
-        srcTextureStream << "\tsrcTexture: " << static_cast<const void*>(cmd->srcTexture);
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        srcTextureStream.str());
-        std::stringstream dstTextureStream;
-        dstTextureStream << "\tdstBuffer: " << static_cast<const void*>(cmd->dstBuffer);
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        dstTextureStream.str());
-        SNAP_RHI_REPORT(
-            validationLayer, snap::rhi::ReportLevel::Debug, snap::rhi::ValidationTag::CommandBufferOp, "\tinfos: ");
-        for (uint32_t idx = 0; idx < cmd->infoCount; ++idx) {
-            auto& element = cmd->infos[idx];
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\tBufferTextureCopy element " + std::to_string(idx));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\tbufferOffset: " + std::to_string(element.bufferOffset));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\ttextureSubresource: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\tmipLevel: " + std::to_string(element.textureSubresource.mipLevel));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\ttextureOffset: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\t(x, y, z): (" + std::to_string(element.textureOffset.x) + ", " +
-                                std::to_string(element.textureOffset.y) + ", " +
-                                std::to_string(element.textureOffset.z) + ")");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\ttextureExtent: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\t(width, height, depth): (" + std::to_string(element.textureExtent.width) + ", " +
-                                std::to_string(element.textureExtent.height) + ", " +
-                                std::to_string(element.textureExtent.depth) + ")");
-        }
-    }
+    SNAP_RHI_REPORT(validationLayer,
+                    snap::rhi::ReportLevel::Debug,
+                    snap::rhi::ValidationTag::CommandBufferOp,
+                    "[OpenGL::BlitCommandEncoder::copyTextureToBuffer] src=%p dst=%p regionCount=%zu",
+                    static_cast<void*>(srcTexture),
+                    static_cast<void*>(dstBuffer),
+                    info.size());
 }
 
 void BlitCommandEncoder::copyTexture(snap::rhi::Texture* srcTexture,
                                      snap::rhi::Texture* dstTexture,
-                                     std::span<const TextureCopy> info) {
+                                     std::span<const TextureCopy> info,
+                                     snap::rhi::TextureLayout /*srcLayout*/,
+                                     snap::rhi::TextureLayout /*dstLayout*/) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[BlitCommandEncoder][copyTexture]");
     assert(srcTexture && dstTexture);
 
     commandBuffer->tryPreserveInteropTexture(srcTexture);
     commandBuffer->tryPreserveInteropTexture(dstTexture);
-
-    CopyTextureToTextureCmd* cmd = commandAllocator.allocateCommand<CopyTextureToTextureCmd>();
-
-    cmd->srcTexture = srcTexture;
-    cmd->dstTexture = dstTexture;
-
-    if (info.size() > MaxCopyInfos) {
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Warning,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "TextureCopy count exceeds maximum limit");
-    }
-    cmd->infoCount = std::min((uint32_t)info.size(), MaxCopyInfos);
-    std::copy_n(info.begin(), cmd->infoCount, cmd->infos.begin());
-
+    recordCopyCommands<CopyTextureToTextureCmd>(commandAllocator, info, [srcTexture, dstTexture](auto& cmd) {
+        cmd.srcTexture = srcTexture;
+        cmd.dstTexture = dstTexture;
+    });
     resourceResidencySet.track(srcTexture);
     resourceResidencySet.track(dstTexture);
 
-    if (device->getDeviceCreateInfo().enabledReportLevel == snap::rhi::ReportLevel::Debug) {
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "******Executing CopyTextureToTextureCmd******");
-        SNAP_RHI_REPORT(
-            validationLayer, snap::rhi::ReportLevel::Debug, snap::rhi::ValidationTag::CommandBufferOp, "Parameters: ");
-        std::stringstream srcTextureStream;
-        srcTextureStream << "\tsrcTexture: " << static_cast<const void*>(cmd->srcTexture);
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        std::string(srcTextureStream.str()));
-        std::stringstream dstTextureStream;
-        dstTextureStream << "\tdstTexture: " << static_cast<const void*>(cmd->dstTexture);
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        dstTextureStream.str());
-        SNAP_RHI_REPORT(
-            validationLayer, snap::rhi::ReportLevel::Debug, snap::rhi::ValidationTag::CommandBufferOp, "\tinfos: ");
-        for (uint32_t idx = 0; idx < cmd->infoCount; ++idx) {
-            auto& element = cmd->infos[idx];
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\tTextureCopy element " + std::to_string(idx));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\tsrcSubresource: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\tmipLevel: " + std::to_string(element.srcSubresource.mipLevel));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\tsrcOffset: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\t(x, y, z): (" + std::to_string(element.srcOffset.x) + ", " +
-                                std::to_string(element.srcOffset.y) + ", " + std::to_string(element.srcOffset.z) + ")");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\tdstSubresource: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\tmipLevel: " + std::to_string(element.dstSubresource.mipLevel));
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\tdstOffset: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\t(x, y, z): (" + std::to_string(element.dstOffset.x) + ", " +
-                                std::to_string(element.dstOffset.y) + ", " + std::to_string(element.dstOffset.z) + ")");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\textent: ");
-            SNAP_RHI_REPORT(validationLayer,
-                            snap::rhi::ReportLevel::Debug,
-                            snap::rhi::ValidationTag::CommandBufferOp,
-                            "\t\t\t(width, height, depth): (" + std::to_string(element.extent.width) + ", " +
-                                std::to_string(element.extent.height) + ", " + std::to_string(element.extent.depth) +
-                                ")");
-        }
-    }
+    SNAP_RHI_REPORT(validationLayer,
+                    snap::rhi::ReportLevel::Debug,
+                    snap::rhi::ValidationTag::CommandBufferOp,
+                    "[OpenGL::BlitCommandEncoder::copyTexture] src=%p dst=%p regionCount=%zu",
+                    static_cast<void*>(srcTexture),
+                    static_cast<void*>(dstTexture),
+                    info.size());
 }
 
-void BlitCommandEncoder::generateMipmaps(snap::rhi::Texture* texture) {
+void BlitCommandEncoder::generateMipmaps(snap::rhi::Texture* texture,
+                                         snap::rhi::TextureLayout /*baseLayout*/,
+                                         snap::rhi::TextureLayout /*finalLayout*/) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[BlitCommandEncoder][generateMipmaps]");
     assert(texture);
 
     commandBuffer->tryPreserveInteropTexture(texture);
-
-    GenerateMipmapCmd* cmd = commandAllocator.allocateCommand<GenerateMipmapCmd>();
+    auto* cmd = commandAllocator.allocateCommand<GenerateMipmapCmd>();
     cmd->texture = texture;
-
     resourceResidencySet.track(texture);
 
-    if (device->getDeviceCreateInfo().enabledReportLevel == snap::rhi::ReportLevel::Debug) {
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        "******Executing GenerateMipmapCmd******");
-        SNAP_RHI_REPORT(
-            validationLayer, snap::rhi::ReportLevel::Debug, snap::rhi::ValidationTag::CommandBufferOp, "Parameters: ");
-        std::stringstream textureStream;
-        textureStream << "\ttexture: " << static_cast<const void*>(cmd->texture);
-        SNAP_RHI_REPORT(validationLayer,
-                        snap::rhi::ReportLevel::Debug,
-                        snap::rhi::ValidationTag::CommandBufferOp,
-                        textureStream.str());
-    }
+    SNAP_RHI_REPORT(validationLayer,
+                    snap::rhi::ReportLevel::Debug,
+                    snap::rhi::ValidationTag::CommandBufferOp,
+                    "[OpenGL::BlitCommandEncoder::generateMipmaps] texture=%p",
+                    static_cast<void*>(texture));
 }
 
 void BlitCommandEncoder::endEncoding() {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[BlitCommandEncoder][endEncoding]");
-
+    recordTimestamp(timestampWrites, false);
     BlitCommandEncoderBase::onEndEncoding();
     commandAllocator.allocateCommand<EndBlitPassCmd>();
 }

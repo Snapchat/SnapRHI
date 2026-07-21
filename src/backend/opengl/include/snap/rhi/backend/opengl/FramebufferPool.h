@@ -78,6 +78,7 @@ public:
     ~FramebufferPool() noexcept;
 
     FramebufferId bindFramebuffer(FramebufferTarget target, const FramebufferDescription& description);
+    void appendAliveFramebufferIds(std::vector<FramebufferId>& ids) const;
     void freeUnusedFBOs();
     void clear();
 

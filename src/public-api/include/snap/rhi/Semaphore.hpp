@@ -21,16 +21,12 @@ class Device;
  * It is primarily consumed by `snap::rhi::CommandQueue::submitCommands()` as part of the wait/signal lists.
  *
  * Semantics (binary semaphore):
- * - A signal operation performed by a queue submission can satisfy (wake) one wait operation in a subsequent
- *   submission.
- * - Waiting on a semaphore that has not been signaled is invalid; recordings/submissions must establish a proper
+ * - A signal operation performed by a queue submission can satisfy (wake) exactly one wait operation in a subsequent
+ *   submission; after the wait, the semaphore returns to the unsignaled state and may be signaled again.
+ * - A submission that waits on a semaphore does not begin executing the guarded stages until the signaling
+ *   submission's work has completed.
+ * - Waiting on a semaphore that has no pending or prior signal is invalid; submissions must establish a proper
  *   signal-before-wait dependency chain.
- *
- * Backend notes:
- * - Vulkan maps this to a native `VkSemaphore`.
- * - OpenGL emulates semaphores using sync objects (GLsync) and CPU coordination.
- * - Metal may implement semaphores using GPU events when available, otherwise a CPU implementation; depending on the
- *   platform, some queue-wait semantics may be approximated.
  */
 class Semaphore : public snap::rhi::DeviceChild {
 public:

@@ -29,6 +29,8 @@ public:
 
     void setDebugLabel(std::string_view label) override;
 
+    uint64_t getGPUMemoryUsage() const override;
+
     const std::shared_ptr<TextureViewCache>& getTextureViewCache() const {
         return textureViewCache;
     }
@@ -38,5 +40,6 @@ private:
     uint64_t gpuResourceID = 0;
 
     std::shared_ptr<TextureViewCache> textureViewCache = nullptr;
+    bool ownsTextureMemory = true;
 };
 } // namespace snap::rhi::backend::metal

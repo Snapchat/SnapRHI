@@ -5,7 +5,7 @@ RenderPipelineStatesUUID RenderPipelineStates::getRenderPipelineState(const snap
     std::lock_guard<std::mutex> guard(accessMutex);
     RenderPipelineStatesUUID result{};
 
-    for (uint32_t i = 0; i < info.colorBlendState.colorAttachmentsCount; ++i) {
+    for (uint32_t i = 0; i < info.colorBlendState.colorAttachmentsBlendState.size(); ++i) {
         result.colorAttachmentsBlendStates[i] =
             colorAttachmentsBlendState.getUUID(info.colorBlendState.colorAttachmentsBlendState[i]);
     }

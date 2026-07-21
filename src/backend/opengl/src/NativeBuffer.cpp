@@ -183,9 +183,10 @@ void NativeBuffer::tryAllocateWithData(DeviceContext* dc, const std::span<const 
         return;
     }
 
-    ErrorCheckGuard glErrorCheckGuard(device,
-                                      static_cast<bool>(validationLayer.getValidationTags() & ValidationTag::BufferOp),
-                                      [this]() { destroyGLBuffer(); });
+    ValidationErrorCheckGuard<ValidationTag::BufferOp> glErrorCheckGuard(
+        device, static_cast<bool>(validationLayer.getValidationTags() & ValidationTag::BufferOp), [this]() {
+            destroyGLBuffer();
+        });
 
     gl.genBuffers(1, &buffer);
     assert(buffer != GL_NONE);
@@ -228,7 +229,7 @@ void NativeBuffer::uploadData(const uint64_t offset, const std::span<const std::
                       info.size,
                       offset + rawData.size());
 
-    ErrorCheckGuard glErrorCheckGuard(
+    ValidationErrorCheckGuard<ValidationTag::BufferOp> glErrorCheckGuard(
         device,
         static_cast<bool>(validationLayer.getValidationTags() & ValidationTag::BufferOp) &&
             (defaultTarget == GL_ELEMENT_ARRAY_BUFFER),
@@ -296,7 +297,7 @@ std::byte* NativeBuffer::map(const snap::rhi::MemoryAccess access,
                       offset,
                       fixedSize,
                       info.size);
-    ErrorCheckGuard glErrorCheckGuard(
+    ValidationErrorCheckGuard<ValidationTag::BufferOp> glErrorCheckGuard(
         device,
         static_cast<bool>(validationLayer.getValidationTags() & ValidationTag::BufferOp) &&
             (defaultTarget == GL_ELEMENT_ARRAY_BUFFER),
@@ -320,6 +321,15 @@ std::byte* NativeBuffer::map(const snap::rhi::MemoryAccess access,
     }
 
 #if SNAP_RHI_PLATFORM_WEBASSEMBLY()
+    if ((access & snap::rhi::MemoryAccess::Write) != snap::rhi::MemoryAccess::None) {
+        SNAP_RHI_REPORT(validationLayer,
+                        snap::rhi::ReportLevel::Error,
+                        snap::rhi::ValidationTag::BufferOp,
+                        "[snap::rhi::backend::opengl::NativeBuffer::map] Write access is not supported without "
+                        "glMapBufferRange. WASM fallback only supports read via getBufferSubData.");
+        return nullptr;
+    }
+
     if (!data) {
         data = std::shared_ptr<std::byte>(new std::byte[info.size], std::default_delete<std::byte[]>());
     }
@@ -329,7 +339,7 @@ std::byte* NativeBuffer::map(const snap::rhi::MemoryAccess access,
         emscripten::val(emscripten::typed_memory_view(fixedSize, reinterpret_cast<uint8_t*>(data.get())));
     auto bufferForRead = useJsBufferForRead ? emscripten::val::global("Uint8Array").new_(fixedSize) : dataAsTypedArray;
     auto glCtx = emscripten::val::module_property("ctx");
-    glCtx.call<void>("getBufferSubData", defaultTarget, offset, bufferForRead);
+    glCtx.call<void>("getBufferSubData", defaultTarget, static_cast<uint32_t>(offset), bufferForRead);
     if (useJsBufferForRead) {
         dataAsTypedArray.call<void>("set", bufferForRead);
     }
@@ -353,7 +363,7 @@ void NativeBuffer::unmap(DeviceContext* dc) {
     SNAP_RHI_ON_SCOPE_EXIT {
         isMapped = false;
     };
-    ErrorCheckGuard glErrorCheckGuard(
+    ValidationErrorCheckGuard<ValidationTag::BufferOp> glErrorCheckGuard(
         device,
         static_cast<bool>(validationLayer.getValidationTags() & ValidationTag::BufferOp) &&
             (defaultTarget == GL_ELEMENT_ARRAY_BUFFER),

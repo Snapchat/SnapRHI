@@ -42,6 +42,23 @@ public:
     void finish();
     void reset();
 
+    /**
+     * Grows the backing storage to at least @p bytes so subsequent recording within that budget never reallocates.
+     * Must only be called while the allocator is empty (freshly constructed or reset).
+     */
+    void reserve(size_t bytes);
+
+    /**
+     * Releases backing storage grown beyond @p bytes to the allocator (never below the initial allocation size).
+     * Must only be called while the allocator is empty (freshly reset).
+     */
+    void shrink(size_t bytes) noexcept;
+
+    /// Allocated backing-storage capacity in bytes.
+    [[nodiscard]] size_t getCapacityBytes() const {
+        return data.capacity();
+    }
+
 private:
     template<typename T, typename E>
     T* allocate(E commandId) {
@@ -63,11 +80,12 @@ private:
 
     static constexpr uint32_t EndOfBlock = std::numeric_limits<uint32_t>::max(); // identify end of command list
     static constexpr size_t MaxSupportedAlignment = std::max(size_t{8}, alignof(InvokeCustomCallbackCmd));
+    static constexpr size_t InitialAllocationSize = 2048;
     static constexpr size_t MaxAllocationSize = 16384;
     static constexpr size_t WorstCaseAdditionalSize =
         sizeof(uint32_t) + MaxSupportedAlignment + alignof(uint32_t) + sizeof(uint32_t);
 
-    size_t lastAllocationSize = 2048;
+    size_t lastAllocationSize = InitialAllocationSize;
     uint8_t* currentPtr = nullptr;
     uint8_t* endPtr = nullptr;
     bool isFinished = false;
@@ -99,6 +117,10 @@ SNAP_RHI_DECLARE_COMMAND(SetStencilReference)
 SNAP_RHI_DECLARE_COMMAND(SetBlendConstants)
 SNAP_RHI_DECLARE_COMMAND(Draw)
 SNAP_RHI_DECLARE_COMMAND(DrawIndexed)
+SNAP_RHI_DECLARE_COMMAND(DrawIndirect)
+SNAP_RHI_DECLARE_COMMAND(DrawIndexedIndirect)
+SNAP_RHI_DECLARE_COMMAND(MultiDrawIndirect)
+SNAP_RHI_DECLARE_COMMAND(MultiDrawIndexedIndirect)
 SNAP_RHI_DECLARE_COMMAND(InvokeCustomCallback)
 SNAP_RHI_DECLARE_COMMAND(PipelineBarrier)
 SNAP_RHI_DECLARE_COMMAND(EndRenderPass)
@@ -110,6 +132,9 @@ SNAP_RHI_DECLARE_COMMAND(CopyTextureToBuffer)
 SNAP_RHI_DECLARE_COMMAND(CopyTextureToTexture)
 SNAP_RHI_DECLARE_COMMAND(GenerateMipmap)
 SNAP_RHI_DECLARE_COMMAND(EndBlitPass)
+
+SNAP_RHI_DECLARE_COMMAND(ResetQueryPool)
+SNAP_RHI_DECLARE_COMMAND(WriteTimestamp)
 
 SNAP_RHI_DECLARE_COMMAND(BeginDebugGroup)
 SNAP_RHI_DECLARE_COMMAND(EndDebugGroup)

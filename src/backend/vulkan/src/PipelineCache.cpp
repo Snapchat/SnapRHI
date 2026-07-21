@@ -63,7 +63,9 @@ PipelineCache::PipelineCache(snap::rhi::backend::vulkan::Device* device, const s
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::PipelineCacheOp,
-                      "[Vulkan::PipelineCache] Cannot create PipelineCache");
+                      "[Vulkan::PipelineCache] Cannot create PipelineCache (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
 }
 
 PipelineCache::~PipelineCache() {
@@ -82,7 +84,9 @@ Result PipelineCache::serializeToFile(const std::filesystem::path& cachePath) co
         VkResult result = vkGetPipelineCacheData(vkDevice, pipelineCache, &dataSize, nullptr);
 
         if (result != VK_SUCCESS) {
-            SNAP_RHI_LOGE("Failed to get pipeline cache data size, error: %d", result);
+            SNAP_RHI_LOGE("Failed to get pipeline cache data size (VkResult=%d, %s)",
+                          static_cast<int>(result),
+                          vkResultToString(result));
             return Result::ErrorUnknown;
         }
 
@@ -92,10 +96,12 @@ Result PipelineCache::serializeToFile(const std::filesystem::path& cachePath) co
         }
 
         serializedData.resize(dataSize);
-        vkGetPipelineCacheData(vkDevice, pipelineCache, &dataSize, serializedData.data());
+        result = vkGetPipelineCacheData(vkDevice, pipelineCache, &dataSize, serializedData.data());
 
         if (result != VK_SUCCESS) {
-            SNAP_RHI_LOGE("Failed to get pipeline cache data, error: %d", result);
+            SNAP_RHI_LOGE("Failed to get pipeline cache data (VkResult=%d, %s)",
+                          static_cast<int>(result),
+                          vkResultToString(result));
             return Result::ErrorUnknown;
         }
     }
@@ -109,8 +115,7 @@ Result PipelineCache::serializeToFile(const std::filesystem::path& cachePath) co
 void PipelineCache::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    setVkObjectDebugName(
-        vkDevice, VK_OBJECT_TYPE_PIPELINE_CACHE, reinterpret_cast<uint64_t>(pipelineCache), label.data());
+    setVkObjectDebugName(vkDevice, VK_OBJECT_TYPE_PIPELINE_CACHE, reinterpret_cast<uint64_t>(pipelineCache), label);
 #endif
 }
 } // namespace snap::rhi::backend::vulkan

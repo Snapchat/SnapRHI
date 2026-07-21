@@ -21,14 +21,8 @@ class Device;
  * A descriptor set layout is a (typically immutable) description of the resources (buffers, textures, samplers, etc.)
  * a descriptor set may contain and in which shader stages those resources are visible.
  *
- * Backend notes:
- * - Vulkan: creates an underlying `VkDescriptorSetLayout`.
- * - Other backends (for example Metal/OpenGL/noop): may treat this object as a CPU-side description used for validation
- *   and/or resource binding.
- *
  * SnapRHI requires that descriptors sort their bindings by `binding` index and that duplicate binding indices are
  * removed.
- *
  */
 class DescriptorSetLayout : public snap::rhi::DeviceChild {
 public:

@@ -38,7 +38,7 @@ Context::Context(const Context& other) : contextMode(ContextMode::Own), useDebug
     context = gl::createSharedContext(other.context, useDebugFlags);
 }
 
-Context::~Context() noexcept(false) {
+Context::~Context() noexcept {
     if (context != nullptr) {
         if (contextMode == ContextMode::Own) {
             gl::destroyContext(context);
@@ -59,18 +59,14 @@ Context::Guard::Guard(Context& context) : context(context.getGLContext()) {
     }
 }
 
-void Context::Guard::doDestroy() {
+void Context::Guard::doDestroy() noexcept {
     if (auto activeContext = gl::getActiveContext(); activeContext != context && activeContext != nullptr) {
-        snap::rhi::common::throwException(snap::rhi::common::stringFormat(
-            "[ContextChangeGuard::~ContextChangeGuard] Invalid current context; expected %p real %p",
-            context,
-            activeContext));
+        SNAP_RHI_LOGE("[Context::Guard] invalid current context during restoration; expected %p, actual %p",
+                      context,
+                      activeContext);
     }
 
     if (recoverContext != context) {
-        // We don't need to unbind here if we're just about to bind new one instead?..
-        // Should we try to unbind only if trying to bind a new context failed?
-
         gl::bindContextWithSurfaces(recoverContext, recoverSurfaces);
         gl::releaseContext(recoverContext);
     }

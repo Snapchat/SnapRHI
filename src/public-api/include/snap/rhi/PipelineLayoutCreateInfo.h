@@ -1,5 +1,8 @@
 #pragma once
 
+#include "snap/rhi/metal/PipelineLayoutInfo.h"
+
+#include <optional>
 #include <span>
 
 namespace snap::rhi {
@@ -12,8 +15,6 @@ class DescriptorSetLayout;
  * descriptor sets.
  *
  * The layout is expressed as an array of descriptor set layouts indexed by "set" number.
- *
- * @note This struct is API-agnostic, but the concept is closest to Vulkan's pipeline layout.
  */
 struct PipelineLayoutCreateInfo {
     /**
@@ -24,20 +25,23 @@ struct PipelineLayoutCreateInfo {
      * - `setLayouts[1]` corresponds to set 1
      * - etc.
      *
-     * If a specific set index is not used (a "gap"), you should create an empty descriptor set layout
-     * (with zero bindings) and place it at that index. This ensures compatibility with all backends.
+     * If a specific set index is not used (a "gap"), create an empty descriptor set layout (with zero bindings)
+     * and place it at that index.
      *
-     * @warning All entries must be non-null. Some backends (e.g., Vulkan) require valid descriptor set
-     * layouts for all indices. Create an empty `DescriptorSetLayout` (with no bindings) for unused set indices
-     * rather than using `nullptr`.
+     * The span may contain at most `SupportedLimit::MaxBoundDescriptorSets` entries. The pipeline layout copies the
+     * pointer array, but not the referenced objects.
+     *
+     * @warning All entries must be non-null. Use an empty `DescriptorSetLayout` (with no bindings) for unused set
+     * indices rather than `nullptr`. Every layout must belong to the device creating the pipeline layout.
      *
      * @note The referenced descriptor set layout objects must remain alive for as long as the pipeline layout is
      * used.
      */
-    std::span<snap::rhi::DescriptorSetLayout*> setLayouts;
+    std::span<snap::rhi::DescriptorSetLayout* const> setLayouts;
 
-    // TODO(vdeviatkov): add PushConstant support
-    // uint32_t pushConstantRangeCount;
-    // const VkPushConstantRange* pPushConstantRanges;
+    /**
+     * @brief Metal-specific layout configuration.
+     */
+    std::optional<snap::rhi::metal::PipelineLayoutInfo> mtlPipelineLayoutInfo = std::nullopt;
 };
 } // namespace snap::rhi

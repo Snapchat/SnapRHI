@@ -29,7 +29,8 @@ This document provides the authoritative reference for the SnapRHI public API su
 
 ### 1.1 Design Philosophy
 
-SnapRHI is a **low-level, explicit** graphics abstraction designed for high-performance rendering engines. It exposes primitives similar to Vulkan/Metal/D3D12, giving engine authors explicit control over:
+SnapRHI is a **low-level, explicit** graphics abstraction designed for high-performance rendering engines. Its
+backend-neutral resource, command, synchronization, and pipeline model gives engine authors explicit control over:
 
 - Resource allocation and memory placement
 - Command buffer recording and submission
@@ -76,7 +77,8 @@ class Device : public std::enable_shared_from_this<Device> {
     std::shared_ptr<Sampler> createSampler(const SamplerCreateInfo& info);
     std::shared_ptr<Framebuffer> createFramebuffer(const FramebufferCreateInfo& info);
     std::shared_ptr<RenderPass> createRenderPass(const RenderPassCreateInfo& info);
-    std::shared_ptr<CommandBuffer> createCommandBuffer(const CommandBufferCreateInfo& info);
+    std::shared_ptr<CommandBuffer> createCommandBuffer(const CommandBufferCreateInfo& info);  // May return nullptr (pool exhausted)
+    std::shared_ptr<CommandPool> createCommandPool(const CommandPoolCreateInfo& info);        // May return nullptr
 
     // Shader & pipeline creation
     std::shared_ptr<ShaderLibrary> createShaderLibrary(const ShaderLibraryCreateInfo& info);
@@ -117,12 +119,16 @@ class Device : public std::enable_shared_from_this<Device> {
 };
 ```
 
-**Thread Safety:** Resource creation methods are thread-safe. Returned objects have their own thread-safety rules. Context management methods (`setCurrent`, `getMainDeviceContext`, etc.) are **not** thread-safe.
+**Thread Safety:** Resource creation methods are thread-safe except command buffer allocation, which follows the
+owning command pool's threading contract. Returned objects have their own thread-safety rules. Context management
+methods (`setCurrent`, `getMainDeviceContext`, etc.) are **not** thread-safe.
 
 **Lifetime:** All resources must be released before destroying the Device. Call `waitForTrackedSubmissions()` before destruction to ensure no in-flight GPU work references live resources.
 
 **Error model:**
 - `createDescriptorSet()` may return `nullptr` on pool fragmentation.
+- `createCommandBuffer()` may return `nullptr` when allocating from an exhausted `CommandPool`.
+- `createCommandPool()` may return `nullptr` on invalid creation info.
 - `createRenderPipeline()` / `createComputePipeline()` may return `nullptr` when `NullOnPipelineCacheMiss` is set and the cache misses.
 - `createTextureView()` may throw on backends that don't support views (e.g., OpenGL).
 - `createDebugMessenger()` may return `nullptr` if unsupported by the current backend.
@@ -143,6 +149,9 @@ auto guard = device->setCurrent(context);  // Makes context current
 // ... use context ...
 // guard destructor restores previous context
 ```
+
+Passing `nullptr` detaches the current context for the calling thread; the returned guard restores the previous
+binding when destroyed.
 
 **Thread Safety:** Not thread-safe. Context binding is per-thread.
 
@@ -179,12 +188,12 @@ class CommandQueue : public DeviceChild {
 
 **Header:** `CommandBuffer.hpp`, `CommandBufferCreateInfo.h`
 
-Records GPU commands for later submission.
+Records GPU commands for later submission. Command buffers are always allocated from a `CommandPool` (§2.5), which
+also determines the queue they must be submitted on.
 
 ```cpp
 struct CommandBufferCreateInfo {
-    CommandBufferCreateFlags commandBufferCreateFlags;  // None, UnretainedResources
-    CommandQueue* commandQueue;                         // Target queue (must not be null)
+    CommandPool* commandPool;  // Pool providing the recording resources (must not be null)
 };
 
 class CommandBuffer : public DeviceChild {
@@ -192,24 +201,77 @@ class CommandBuffer : public DeviceChild {
     BlitCommandEncoder* getBlitCommandEncoder();
     ComputeCommandEncoder* getComputeCommandEncoder();
 
+    void reset();  // Discards recorded commands; recording-ready again. Encoders must be ended, GPU work completed.
     void resetQueryPool(QueryPool* pool, uint32_t firstQuery, uint32_t queryCount);
     CommandBufferStatus getStatus() const;  // Initial → Recording → Submitted
-    CommandQueue* getCommandQueue();
+    CommandQueue* getCommandQueue();        // The pool's queue
 };
 ```
 
-**Resource retention:** Controlled by `CommandBufferCreateFlags`:
+**Resource retention:** Controlled for every command buffer in a pool by
+`CommandPoolCreateFlags::UnretainedResources`:
 
 | Mode | Flag | Behavior |
 |------|------|----------|
-| **Retained** (default) | `None` | SnapRHI retains strong references to bound resources |
-| **Unretained** | `UnretainedResources` | Application must keep all resources alive until GPU completes — reduces CPU overhead |
+| **Retained** (default) | `UnretainedResources` absent | SnapRHI retains resources referenced by recordings and retains submitted command buffers until their GPU work completes |
+| **Unretained** | `CommandPoolCreateFlags::UnretainedResources` | Application must keep each submitted command buffer and every referenced resource alive until its GPU work completes |
 
 See [Resource Management Guide §1.1](resource-management.md#11-commandbuffer-retention-modes) for full lifetime rules.
 
-**Thread Safety:** Not thread-safe. Recording must be single-threaded.
+**Thread Safety:** Not thread-safe. Allocation, recording, reset, and release or destruction of command buffers from
+the same pool must be externally synchronized with each other and with operations on that pool.
 
 **Encoder Lifetime:** Encoder pointers remain valid for the CommandBuffer's lifetime.
+
+### 2.5 CommandPool
+
+**Header:** `CommandPool.hpp`, `CommandPoolCreateInfo.h`
+
+The allocation arena for command buffers: preconstructs and recycles backend recording objects for a bounded set of
+command buffers. Backends that record into CPU memory also reserve the requested command storage per buffer. Every
+command buffer is created from a pool.
+
+```cpp
+struct CommandPoolCreateInfo {
+    CommandQueue* commandQueue;                     // Queue the pool's command buffers are submitted on (must not be null)
+    uint32_t maxCommandBuffers;                     // Max live command buffers backed by the pool (must be > 0)
+    uint32_t commandMemorySize;                     // Reserved CPU command storage per command buffer, in bytes (0 = implementation-defined)
+    CommandPoolCreateFlags commandPoolCreateFlags;  // None, AllowCommandBufferReset, Transient, UnretainedResources
+};
+
+class CommandPool : public DeviceChild {
+    void reset();  // Resets every currently allocated command buffer, as if by CommandBuffer::reset()
+    const CommandPoolCreateInfo& getCreateInfo() const;
+};
+```
+
+**Usage:** Create the pool once, then allocate command buffers from it. A command buffer returns to the pool after its
+final reference is released; in retained mode, an in-flight submission may hold that reference through GPU completion:
+
+```cpp
+auto pool = device->createCommandPool({.commandQueue = queue, .maxCommandBuffers = 3});
+// Per frame:
+auto commandBuffer = device->createCommandBuffer({.commandPool = pool.get()});
+```
+
+- Allocation from an exhausted pool returns `nullptr` (after reclaiming completed submissions once).
+- `CommandPool::reset()` discards the recordings of every command buffer currently allocated from the pool.
+  `CommandBuffer::reset()` discards one recording, and requires the pool to be created with
+  `CommandPoolCreateFlags::AllowCommandBufferReset`. Both require ended encoders and completed GPU work.
+- `CommandPoolCreateFlags::Transient` marks the pool's command buffers as single-use: recording storage grown beyond
+  `commandMemorySize` is released when a command buffer is recycled instead of being retained for reuse.
+- `CommandPoolCreateFlags::UnretainedResources` disables automatic strong-reference retention for every command
+  buffer from the pool. The application owns command-buffer and referenced-resource lifetimes through GPU completion.
+  Slow validation observes these lifetimes without extending them and reports premature release while work is in
+  flight.
+- The application must keep the pool alive until every command buffer allocated from it has been released and its GPU
+  work has completed. Internal implementation retention does not relax this requirement.
+- `commandMemorySize` matters for backends that record commands into CPU memory: recording that stays within the
+  reservation never reallocates. Backends whose command storage is driver-managed satisfy it for free.
+
+**Thread Safety:** Not thread-safe. Allocation, recording, reset, and release or destruction of command buffers from
+the same pool must be externally synchronized with each other and with pool operations. Use one pool per recording
+thread.
 
 ---
 
@@ -331,10 +393,8 @@ struct AttachmentDescription {
 };
 
 struct SubpassDescription {
-    std::array<AttachmentReference, MaxColorAttachments> colorAttachments;
-    uint32_t colorAttachmentCount;
-    std::array<AttachmentReference, MaxColorAttachments> resolveAttachments;
-    uint32_t resolveAttachmentCount;
+    inplace_vector<AttachmentReference, MaxColorAttachments> colorAttachments;
+    inplace_vector<AttachmentReference, MaxColorAttachments> resolveAttachments;
     AttachmentReference depthStencilAttachment;
     AttachmentReference resolveDepthStencilAttachment;
     uint32_t viewMask;                         // Multiview rendering mask
@@ -348,12 +408,9 @@ struct SubpassDependency {
 };
 
 struct RenderPassCreateInfo {
-    std::array<AttachmentDescription, MaxAttachments> attachments;
-    uint32_t attachmentCount;
-    std::array<SubpassDescription, MaxSubpasses> subpasses;
-    uint32_t subpassCount;
-    std::array<SubpassDependency, MaxDependencies> dependencies;
-    uint32_t dependencyCount;
+    inplace_vector<AttachmentDescription, MaxAttachments> attachments;
+    inplace_vector<SubpassDescription, MaxSubpasses> subpasses;
+    inplace_vector<SubpassDependency, MaxDependencies> dependencies;
 };
 ```
 
@@ -424,7 +481,9 @@ class DescriptorSet : public DeviceChild {
 
 **⚠️ Allocation:** `Device::createDescriptorSet()` may return `nullptr` due to pool fragmentation.
 
-**⚠️ Lifetime:** SnapRHI does **not** retain bound resource references.
+**⚠️ Lifetime:** A `DescriptorSet` does not retain resources merely because they are written into it. In retained
+command-buffer mode, binding the set snapshots strong references to the set, its pool, and its currently bound
+resources. In unretained mode, the application keeps all of them alive through GPU completion.
 
 ### 4.4 PipelineLayout
 
@@ -439,6 +498,9 @@ struct PipelineLayoutCreateInfo {
 ```
 
 **⚠️ Constraint:** All set indices up to max must be filled (use empty layouts for gaps).
+
+The span is limited to `SupportedLimit::MaxBoundDescriptorSets`. Entries must be non-null, belong to the creating
+device, and remain alive while the pipeline layout is used. The pointer array itself is copied during creation.
 
 ---
 
@@ -472,6 +534,10 @@ struct ShaderModuleCreateInfo {
 | `shaderLibrary` | The compiled `ShaderLibrary` containing the entry point. Must not be null |
 | `specializationInfo` | Typed constant values patched at pipeline creation time (see below) |
 | `glShaderModuleInfo` | Optional OpenGL-specific metadata for custom specialization constant naming |
+
+**⚠️ Lifetime:** `shaderLibrary` must stay alive for as long as the created `ShaderModule` may be used to build a
+`RenderPipeline` or `ComputePipeline` — not merely for the duration of `createShaderModule()`. The entry-point name
+and specialization data are copied and owned by the module.
 
 #### Specialization Constants
 
@@ -564,7 +630,7 @@ class ShaderLibrary : public DeviceChild {
 
 | Backend | Supported flag | Payload format |
 |---------|----------------|----------------|
-| **Vulkan** | `CompileFromBinary` | SPIR-V (`code.size()` must be a multiple of 4, suitably aligned for `uint32_t`) |
+| **Vulkan** | `CompileFromBinary` | SPIR-V (`code.size()` must be a multiple of 4; the input pointer may be unaligned) |
 | **OpenGL** | `CompileFromSource` | GLSL source text |
 | **Metal** | Both | MSL source or metallib binary |
 
@@ -592,7 +658,7 @@ struct RenderPipelineCreateInfo {
     // Render target compatibility (choose one)
     RenderPass* renderPass;                     // Render-pass-based pipeline
     uint32_t subpass;
-    AttachmentFormatsCreateInfo attachmentFormatsCreateInfo;  // Dynamic rendering (renderPass = nullptr)
+    PipelineRenderingCreateInfo pipelineRenderingCreateInfo;  // Dynamic rendering (renderPass = nullptr)
 
     // Optional
     RenderPipeline* basePipeline;               // For pipeline derivatives
@@ -621,7 +687,7 @@ A render pipeline must know the attachment formats at creation time. Two modes a
 | Mode | When to use |
 |------|-------------|
 | **Render pass** | Set `renderPass` and `subpass`. The render pass must remain alive as long as any pipeline created from it is in use |
-| **Dynamic rendering** | Leave `renderPass = nullptr` and fill `attachmentFormatsCreateInfo` with color/depth/stencil formats |
+| **Dynamic rendering** | Leave `renderPass = nullptr` and fill `pipelineRenderingCreateInfo` with color/depth/stencil formats |
 
 **Render pass compatibility (Vulkan):** Two render passes are compatible if they have the same number of attachments with identical formats and sample counts per subpass. Load/store operations do not need to match.
 
@@ -645,10 +711,8 @@ struct VertexInputBindingDescription {
 };
 
 struct VertexInputStateCreateInfo {
-    std::array<VertexInputAttributeDescription, MaxVertexAttributes> attributeDescription;
-    std::array<VertexInputBindingDescription, MaxVertexBuffers> bindingDescription;
-    uint32_t attributesCount;
-    uint32_t bindingsCount;
+    inplace_vector<VertexInputAttributeDescription, MaxVertexAttributes> attributeDescription;
+    inplace_vector<VertexInputBindingDescription, MaxVertexBuffers> bindingDescription;
 };
 ```
 
@@ -723,15 +787,15 @@ struct RenderPipelineColorBlendAttachmentState {
 };
 
 struct ColorBlendStateCreateInfo {
-    std::array<RenderPipelineColorBlendAttachmentState, MaxColorAttachments> colorAttachmentsBlendState;
-    uint32_t colorAttachmentsCount;
+    inplace_vector<RenderPipelineColorBlendAttachmentState, MaxColorAttachments> colorAttachmentsBlendState;
 };
 ```
 
-##### Dynamic Rendering Attachments
+##### Dynamic Rendering (Pipeline Rendering)
 
 ```cpp
-struct AttachmentFormatsCreateInfo {
+struct PipelineRenderingCreateInfo {
+    uint32_t viewMask;                       // 0 disables multiview
     std::vector<PixelFormat> colorAttachmentFormats;
     PixelFormat depthAttachmentFormat;       // PixelFormat::Undefined if unused
     PixelFormat stencilAttachmentFormat;     // PixelFormat::Undefined if unused
@@ -879,7 +943,7 @@ All three encoder types (`RenderCommandEncoder`, `ComputeCommandEncoder`, `BlitC
 ```cpp
 class CommandEncoder : public DeviceChild {
     void endEncoding();                        // Close the current encoding scope
-    void writeTimestamp(QueryPool* pool, uint32_t query, TimestampLocation location);
+    void writeTimestamp(QueryPool* pool, uint32_t query);  // inline timestamp (capability-gated)
     void pipelineBarrier(
         PipelineStageBits srcStageMask,
         PipelineStageBits dstStageMask,
@@ -925,11 +989,17 @@ class RenderCommandEncoder : public CommandEncoder {
     void draw(uint32_t vertexCount, uint32_t firstVertex, uint32_t instanceCount);
     void drawIndexed(uint32_t indexCount, uint32_t firstIndex, uint32_t instanceCount);
 
-    // Inherited: writeTimestamp(), pipelineBarrier(), endEncoding()
+    // Inherited: pipelineBarrier(), endEncoding()
 };
 ```
 
-**Dynamic offsets:** When binding a descriptor set that contains dynamic buffers (`UniformBufferDynamic` / `StorageBufferDynamic`), provide byte offsets in `dynamicOffsets` ordered by binding index, then by array element.
+**GPU timestamps:** request boundary timestamps by setting `RenderPassBeginInfo::timestampWrites` /
+`RenderingInfo::timestampWrites` (a `PassTimestampWrites`) before `beginEncoding()`. See
+[Profiling §3](profiling.md).
+
+**Dynamic offsets:** When binding descriptor sets that contain dynamic buffers (`UniformBufferDynamic` /
+`StorageBufferDynamic`), provide exactly one byte offset per dynamic descriptor, ordered by set, binding index, then
+array element. Missing or excess offsets are invalid.
 
 ### 6.2 ComputeCommandEncoder
 
@@ -940,13 +1010,14 @@ Records compute dispatch commands.
 ```cpp
 class ComputeCommandEncoder : public CommandEncoder {
     void beginEncoding();
+    void beginEncoding(const PassTimestampWrites& timestampWrites);   // with boundary GPU timestamps
     // endEncoding() inherited from CommandEncoder
 
     void bindComputePipeline(ComputePipeline* pipeline);
     void bindDescriptorSet(uint32_t binding, DescriptorSet* set, std::span<const uint32_t> dynamicOffsets);
     void dispatch(uint32_t groupSizeX, uint32_t groupSizeY, uint32_t groupSizeZ);
 
-    // Inherited: writeTimestamp(), pipelineBarrier(), endEncoding()
+    // Inherited: pipelineBarrier(), endEncoding()
 };
 ```
 
@@ -1059,7 +1130,9 @@ class QueryPool : public DeviceChild {
 | `Disjoint` | Timing data invalid (GPU throttled, context switched) — discard |
 | `Error` | Invalid query ID or internal failure |
 
-**Usage:** Call `CommandBuffer::resetQueryPool()` before reusing queries in a new frame. Use `writeTimestamp()` on any encoder to record timestamps.
+**Usage:** Call `CommandBuffer::resetQueryPool()` before reusing queries in a new frame. Two ways to record:
+- **Pass-boundary** (portable, incl. Apple Silicon): pass a `PassTimestampWrites` when beginning an encoder (via `RenderPassBeginInfo`/`RenderingInfo::timestampWrites` for render, or the `beginEncoding(const PassTimestampWrites&)` overload for compute/blit).
+- **Inline / fine-grained** (`CommandEncoder::writeTimestamp(pool, query)`): records a timestamp between commands, but only where `QueueFamilyProperties::isInlineTimestampWriteSupported` is true (Vulkan, desktop OpenGL); a no-op otherwise.
 
 ---
 
@@ -1226,9 +1299,10 @@ auto vertexBuffer = device->createBuffer(vertexBufferInfo);
 auto pipeline = device->createRenderPipeline(pipelineInfo);
 auto framebuffer = device->createFramebuffer(framebufferInfo);
 
-// 3. Create command buffer
+// 3. Create a command pool and allocate a command buffer from it
 auto queue = device->getCommandQueue(0, 0);
-auto commandBuffer = device->createCommandBuffer({.commandQueue = queue});
+auto commandPool = device->createCommandPool({.commandQueue = queue, .maxCommandBuffers = 1});
+auto commandBuffer = device->createCommandBuffer({.commandPool = commandPool.get()});
 
 // 4. Record commands
 auto encoder = commandBuffer->getRenderCommandEncoder();

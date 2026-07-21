@@ -11,10 +11,11 @@
 # SPIRV-Reflect for shader reflection.
 # When a namespaced target exists, create a plain alias;
 # otherwise fetch from source.
-if(TARGET SPIRV-Reflect::spirv-reflect-static)
+if(TARGET spirv-reflect::spirv-reflect-static)
     if(NOT TARGET spirv-reflect-static)
-        add_library(spirv-reflect-static ALIAS SPIRV-Reflect::spirv-reflect-static)
+        add_library(spirv-reflect-static ALIAS spirv-reflect::spirv-reflect-static)
     endif()
+    set(_SNAP_RHI_SPIRV_REFLECT spirv-reflect::spirv-reflect-static)
     message(STATUS "[Vulkan] Using pre-built spirv-reflect target")
 elseif(NOT TARGET spirv-reflect-static)
     # Standalone — fetch from source.
@@ -37,6 +38,7 @@ elseif(NOT TARGET spirv-reflect-static)
     snap_rhi_patch_target_includes(spirv-reflect-static)
 
     snap_rhi_export(spirv-reflect-static)
+    set(_SNAP_RHI_SPIRV_REFLECT spirv-reflect-static)
 endif()
 
 # ============================================================================
@@ -52,12 +54,14 @@ snap_rhi_add_library(backend-vulkan STATIC ${SNAP_RHI_VULKAN_SOURCES})
 # Public include directories
 snap_rhi_target_include_directories(backend-vulkan include)
 
-# Link to public-api, backend-common, glad-vulkan, and spirv-reflect
-snap_rhi_target_link_libraries(backend-vulkan snap-rhi::public-api snap-rhi::backend-common glad::glad-vulkan spirv-reflect-static)
+# Link to public-api, backend-common, glad-vulkan, and spirv-reflect.
+snap_rhi_target_link_libraries(backend-vulkan snap-rhi::public-api snap-rhi::backend-common glad::glad-vulkan ${_SNAP_RHI_SPIRV_REFLECT})
 
-# When MoltenVK is provided as an imported target on iOS, it is linked
-# statically — bypass GLAD's dynamic loader entirely.
-if(IOS AND TARGET molten-vk::molten-vk)
+# When MoltenVK is provided as an imported target on Apple platforms without
+# validation layers, link it statically — bypass GLAD's dynamic loader entirely.
+# This avoids requiring the Vulkan Loader shared library (libvulkan.1.dylib)
+# which is only available when the Vulkan SDK is installed or VVL is enabled.
+if(APPLE AND TARGET molten-vk::molten-vk AND NOT SNAP_RHI_VULKAN_ENABLE_LAYERS)
     target_compile_definitions(backend-vulkan PUBLIC SNAP_RHI_VULKAN_STATIC_LINK=1)
     # MoltenVK contains Objective-C classes (Metal wrappers) that the C++
     # linker would strip as unreferenced.  -ObjC forces the linker to keep

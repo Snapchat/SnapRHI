@@ -458,8 +458,7 @@ void initTexFormatProperties(snap::rhi::backend::opengl::Features& features, con
             snap::rhi::backend::opengl::FormatGroup::RGBA_INTEGER,
             snap::rhi::backend::opengl::FormatDataType::UNSIGNED_INT_2_10_10_10_REV};
 
-        auto& formatInfo =
-            features.textureFormatOpInfo[static_cast<uint32_t>(snap::rhi::PixelFormat::R10G10B10A2Unorm)];
+        auto& formatInfo = features.textureFormatOpInfo[static_cast<uint32_t>(snap::rhi::PixelFormat::R10G10B10A2Uint)];
         formatInfo.features = snap::rhi::backend::opengl::FormatFeatures::AllNonStorage;
         formatInfo.formatFilteringType = snap::rhi::backend::opengl::FormatFilteringType::NearestOnly;
     }
@@ -942,6 +941,7 @@ snap::rhi::backend::opengl::Features Instance::buildFeatures(gl::APIVersion real
     features.isTexture3DSupported = true;
     features.isTextureArraySupported = true;
     features.isInstancingSupported = true;
+    features.isIndirectDrawSupported = false; // indirect draws require GLES 3.1+; GLES 3.0 must report false
     features.isDepthCubemapSupported = true;
     features.isMultisampleSupported = true;
     features.isPrimitiveRestartIndexSupported = true;
@@ -1266,7 +1266,13 @@ void Instance::waitSync(SNAP_RHI_GLsync sync, GLbitfield flags, GLuint64 timeout
 GLenum Instance::clientWaitSync(SNAP_RHI_GLsync sync, GLbitfield flags, GLuint64 timeout) {
     GLenum status;
 #if SNAP_RHI_PLATFORM_WEBASSEMBLY()
+    // Emscripten 5.0.0+ unified the split (timeoutLo, timeoutHi) args into a single GLuint64.
+    // Earlier versions require the timeout split into two 32-bit halves.
+#if __EMSCRIPTEN_MAJOR__ >= 5
+    status = emscripten_glClientWaitSync(reinterpret_cast<GLsync>(sync), flags, timeout);
+#else
     status = emscripten_glClientWaitSync(reinterpret_cast<GLsync>(sync), flags, 0, 0);
+#endif
 #else
     status = glClientWaitSync(reinterpret_cast<GLsync>(sync), flags, timeout);
 #endif

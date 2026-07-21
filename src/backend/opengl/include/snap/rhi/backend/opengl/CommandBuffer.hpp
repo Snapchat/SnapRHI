@@ -17,8 +17,6 @@
 
 #include "snap/rhi/CommandBuffer.hpp"
 
-#include <string_view>
-
 namespace snap::rhi::backend::opengl {
 class Device;
 
@@ -33,31 +31,43 @@ public:
     snap::rhi::BlitCommandEncoder* getBlitCommandEncoder() override;
     snap::rhi::ComputeCommandEncoder* getComputeCommandEncoder() override;
 
-    /**
-     * This method is used to finish recording commands.
-     */
     void finishRecording();
 
-    /**
-     * Resets the states, so that the CommandBuffer can be reused.
-     */
     void reset(const snap::rhi::CommandBufferCreateInfo& info);
 
+    void reset() override {
+        if (!validateIndividualReset()) {
+            return;
+        }
+        reset(getCreateInfo());
+    }
+
     /**
-     * We use the Command Allocator to iterate over all the commands in the Command Recorder..
+     * Releases the CommandBuffer back to its pool: resets the states. The command storage is kept for reuse, except
+     * for Transient pools, where storage grown beyond the pool's reservation is released to the allocator.
      */
+    void release() noexcept {
+        const auto& poolCreateInfo = getCreateInfo().commandPool->getCreateInfo();
+        const bool transient =
+            snap::rhi::hasFlags(poolCreateInfo.commandPoolCreateFlags, snap::rhi::CommandPoolCreateFlags::Transient);
+        const uint32_t commandMemorySize = poolCreateInfo.commandMemorySize;
+        reset({});
+        if (transient) {
+            commandAllocator.shrink(commandMemorySize);
+        }
+    }
+
     snap::rhi::backend::opengl::CommandAllocator& getCommandAllocator();
 
-private:
-    /**
-     * Please don't change the order of the fields, because encoders can use holder/commandAllocator.
-     */
+    [[nodiscard]] uint64_t getPooledCPUMemoryUsage() const noexcept {
+        return commandAllocator.getCapacityBytes();
+    }
 
+private:
+    // Encoders keep references to commandAllocator, so the allocator must be constructed first and destroyed last.
     snap::rhi::backend::opengl::CommandAllocator commandAllocator;
     snap::rhi::backend::opengl::BlitCommandEncoder blitCommandEncoder;
     snap::rhi::backend::opengl::RenderCommandEncoder renderCommandEncoder;
     snap::rhi::backend::opengl::ComputeCommandEncoder computeCommandEncoder;
-
-    std::string label = "";
 };
 } // namespace snap::rhi::backend::opengl

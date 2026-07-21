@@ -1,5 +1,6 @@
 #include "snap/rhi/backend/vulkan/RenderPipeline.h"
 
+#include "snap/rhi/backend/common/Logging.hpp"
 #include "snap/rhi/backend/vulkan/Device.h"
 #include "snap/rhi/backend/vulkan/PipelineCache.h"
 #include "snap/rhi/backend/vulkan/PipelineLayout.h"
@@ -9,6 +10,8 @@
 #include "snap/rhi/backend/vulkan/VkDebugUtils.h"
 #include <algorithm>
 #include <ranges>
+#include <stdexcept>
+#include <string>
 
 namespace {
 VkPipelineVertexInputStateCreateInfo buildVertexInputStateCreateInfo(
@@ -118,7 +121,7 @@ VkPipelineDepthStencilStateCreateInfo buildDepthStencilStateCreateInfo(
             .depthTestEnable = static_cast<VkBool32>(info.depthTest ? VK_TRUE : VK_FALSE),
             .depthWriteEnable = static_cast<VkBool32>(info.depthWrite ? VK_TRUE : VK_FALSE),
             .depthCompareOp = snap::rhi::backend::vulkan::toVkCompareOp(info.depthFunc),
-            .depthBoundsTestEnable = static_cast<VkBool32>(features.depthBounds ? VK_TRUE : VK_FALSE),
+            .depthBoundsTestEnable = VK_FALSE,
             .stencilTestEnable = static_cast<VkBool32>(info.stencilEnable ? VK_TRUE : VK_FALSE),
             .front = buildStencilOpState(info.stencilFront),
             .back = buildStencilOpState(info.stencilBack),
@@ -138,15 +141,119 @@ VkPipelineColorBlendStateCreateInfo buildColorBlendStateCreateInfo(
             .blendConstants = {0.0f, 0.0f, 0.0f, 0.0f}};
 }
 
-VkPipelineRenderingCreateInfo buildRenderingCreateInfo(const snap::rhi::AttachmentFormatsCreateInfo& info,
+VkPipelineRenderingCreateInfo buildRenderingCreateInfo(const snap::rhi::PipelineRenderingCreateInfo& info,
                                                        const std::vector<VkFormat>& colorAttachmentFormats) {
     return {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
             .pNext = nullptr,
-            .viewMask = 0,
+            .viewMask = info.viewMask,
             .colorAttachmentCount = static_cast<uint32_t>(colorAttachmentFormats.size()),
             .pColorAttachmentFormats = colorAttachmentFormats.data(),
             .depthAttachmentFormat = snap::rhi::backend::vulkan::toVkFormat(info.depthAttachmentFormat),
             .stencilAttachmentFormat = snap::rhi::backend::vulkan::toVkFormat(info.stencilAttachmentFormat)};
+}
+
+enum class DescriptorReflectionKind {
+    UniformBuffer,
+    StorageBuffer,
+    SampledTexture,
+    StorageTexture,
+    Sampler,
+};
+
+void throwIfDescriptorBindingUsedByOtherKind(uint32_t setIndex,
+                                             uint32_t binding,
+                                             DescriptorReflectionKind kind,
+                                             const snap::rhi::reflection::DescriptorSetInfo& acc) {
+    const auto bindingPresent = [binding](const auto& vec) {
+        return std::ranges::any_of(vec, [binding](const auto& r) { return r.binding == binding; });
+    };
+    auto conflict = [&](DescriptorReflectionKind other) {
+        if (other == kind)
+            return false;
+        switch (other) {
+            case DescriptorReflectionKind::UniformBuffer:
+                return bindingPresent(acc.uniformBuffers);
+            case DescriptorReflectionKind::StorageBuffer:
+                return bindingPresent(acc.storageBuffers);
+            case DescriptorReflectionKind::SampledTexture:
+                return bindingPresent(acc.sampledTextures);
+            case DescriptorReflectionKind::StorageTexture:
+                return bindingPresent(acc.storageTextures);
+            case DescriptorReflectionKind::Sampler:
+                return bindingPresent(acc.samplers);
+        }
+        return false;
+    };
+    static constexpr DescriptorReflectionKind allKinds[] = {
+        DescriptorReflectionKind::UniformBuffer,
+        DescriptorReflectionKind::StorageBuffer,
+        DescriptorReflectionKind::SampledTexture,
+        DescriptorReflectionKind::StorageTexture,
+        DescriptorReflectionKind::Sampler,
+    };
+    for (auto other : allKinds) {
+        if (conflict(other)) {
+            throw std::runtime_error("[Vulkan::RenderPipeline] Descriptor reflection: set " + std::to_string(setIndex) +
+                                     " binding " + std::to_string(binding) +
+                                     " is used with incompatible descriptor types across shader stages");
+        }
+    }
+}
+
+template<typename ResourceInfo>
+void mergeReflectionResourceList(uint32_t setIndex,
+                                 std::vector<ResourceInfo>& merged,
+                                 const std::vector<ResourceInfo>& stageVec,
+                                 DescriptorReflectionKind kind,
+                                 const snap::rhi::reflection::DescriptorSetInfo& accSnapshot) {
+    for (const ResourceInfo& inc : stageVec) {
+        throwIfDescriptorBindingUsedByOtherKind(setIndex, inc.binding, kind, accSnapshot);
+
+        if (!inc.name.empty()) {
+            auto nameIt = std::ranges::find(merged, inc.name, &ResourceInfo::name);
+            if (nameIt != merged.end()) {
+                if (nameIt->binding != inc.binding) {
+                    throw std::runtime_error("[Vulkan::RenderPipeline] Descriptor reflection: resource \"" + inc.name +
+                                             "\" in set " + std::to_string(setIndex) + " uses binding " +
+                                             std::to_string(nameIt->binding) + " in one stage and binding " +
+                                             std::to_string(inc.binding) + " in another");
+                }
+                if (*nameIt != inc) {
+                    throw std::runtime_error("[Vulkan::RenderPipeline] Descriptor reflection: resource \"" + inc.name +
+                                             "\" in set " + std::to_string(setIndex) +
+                                             " has inconsistent metadata across shader stages");
+                }
+                continue;
+            }
+        }
+        auto bindingIt = std::ranges::find(merged, inc.binding, &ResourceInfo::binding);
+        if (bindingIt != merged.end()) {
+            if (*bindingIt != inc) {
+                throw std::runtime_error("[Vulkan::RenderPipeline] Descriptor reflection: set " +
+                                         std::to_string(setIndex) + " binding " + std::to_string(inc.binding) +
+                                         " is occupied by a different resource in another shader stage");
+            }
+            continue;
+        }
+        merged.push_back(inc);
+    }
+}
+
+void mergeDescriptorSetReflection(snap::rhi::reflection::DescriptorSetInfo& acc,
+                                  const snap::rhi::reflection::DescriptorSetInfo& add) {
+    if (acc.binding != add.binding) {
+        throw std::logic_error("[Vulkan::RenderPipeline] mergeDescriptorSetReflection: set index mismatch");
+    }
+    const uint32_t setIndex = acc.binding;
+    mergeReflectionResourceList(
+        setIndex, acc.uniformBuffers, add.uniformBuffers, DescriptorReflectionKind::UniformBuffer, acc);
+    mergeReflectionResourceList(
+        setIndex, acc.storageBuffers, add.storageBuffers, DescriptorReflectionKind::StorageBuffer, acc);
+    mergeReflectionResourceList(
+        setIndex, acc.sampledTextures, add.sampledTextures, DescriptorReflectionKind::SampledTexture, acc);
+    mergeReflectionResourceList(
+        setIndex, acc.storageTextures, add.storageTextures, DescriptorReflectionKind::StorageTexture, acc);
+    mergeReflectionResourceList(setIndex, acc.samplers, add.samplers, DescriptorReflectionKind::Sampler, acc);
 }
 } // unnamed namespace
 
@@ -157,18 +264,34 @@ RenderPipeline::RenderPipeline(snap::rhi::backend::vulkan::Device* device,
       validationLayer(device->getValidationLayer()),
       vkDevice(device->getVkLogicalDevice()),
       resourceResidencySet(device, snap::rhi::backend::common::ResourceResidencySet::RetentionMode::RetainReferences) {
-    SNAP_RHI_VALIDATE(validationLayer,
-                      info.stages.size() >= 1,
-                      snap::rhi::ReportLevel::CriticalError,
-                      snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::RenderPipeline] At least one ShaderModule must be specified for RenderPipeline");
-    SNAP_RHI_VALIDATE(validationLayer,
-                      info.pipelineLayout != nullptr,
-                      snap::rhi::ReportLevel::CriticalError,
-                      snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::RenderPipeline] PipelineLayout must be specified for RenderPipeline");
+    if (info.stages.empty()) {
+        SNAP_RHI_LOGE("[Vulkan::RenderPipeline] At least one ShaderModule must be specified for RenderPipeline");
+        return;
+    }
+    if (info.pipelineLayout == nullptr) {
+        SNAP_RHI_LOGE("[Vulkan::RenderPipeline] PipelineLayout must be specified for RenderPipeline");
+        return;
+    }
+    for (const auto& stage : info.stages) {
+        if (stage == nullptr) {
+            SNAP_RHI_LOGE("[Vulkan::RenderPipeline] ShaderModule in stages must be not null");
+            return;
+        }
+    }
 
     const auto& deviceFeatures = device->getPhysicalDeviceFeatures();
+    const auto& deviceLimits = device->getPhysicalDeviceProperties().limits;
+
+    if (info.vertexInputState.attributeDescription.size() > deviceLimits.maxVertexInputAttributes) {
+        SNAP_RHI_LOGE("[Vulkan::RenderPipeline] vertexAttributes=%u exceeds device maxVertexInputAttributes=%u",
+                      static_cast<uint32_t>(info.vertexInputState.attributeDescription.size()),
+                      deviceLimits.maxVertexInputAttributes);
+    }
+    if (info.vertexInputState.bindingDescription.size() > deviceLimits.maxVertexInputBindings) {
+        SNAP_RHI_LOGE("[Vulkan::RenderPipeline] vertexBindings=%u exceeds device maxVertexInputBindings=%u",
+                      static_cast<uint32_t>(info.vertexInputState.bindingDescription.size()),
+                      deviceLimits.maxVertexInputBindings);
+    }
 
     auto* basePipeline =
         info.basePipeline ?
@@ -190,16 +313,9 @@ RenderPipeline::RenderPipeline(snap::rhi::backend::vulkan::Device* device,
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::PipelineLayout>(info.pipelineLayout);
     resourceResidencySet.track(pPipelineLayout);
 
-    descriptorSetCount = static_cast<uint32_t>(pPipelineLayout->getCreateInfo().setLayouts.size());
-
     std::vector<VkPipelineShaderStageCreateInfo> shaderStages;
     shaderStages.reserve(info.stages.size());
-    std::ranges::copy(info.stages | std::ranges::views::transform([&](const auto& stage) {
-                          SNAP_RHI_VALIDATE(validationLayer,
-                                            stage != nullptr,
-                                            snap::rhi::ReportLevel::CriticalError,
-                                            snap::rhi::ValidationTag::CreateOp,
-                                            "[Vulkan::RenderPipeline] ShaderModule in stages must be not null");
+    std::ranges::copy(info.stages | std::ranges::views::transform([](const auto& stage) {
                           auto* shaderModule =
                               snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::ShaderModule>(stage);
                           return shaderModule->getShaderStage();
@@ -207,36 +323,37 @@ RenderPipeline::RenderPipeline(snap::rhi::backend::vulkan::Device* device,
                       std::back_inserter(shaderStages));
 
     std::vector<VkVertexInputBindingDescription> vertexBindingDescriptions{};
-    vertexBindingDescriptions.reserve(info.vertexInputState.bindingsCount);
-    std::ranges::copy(std::span(info.vertexInputState.bindingDescription.data(), info.vertexInputState.bindingsCount) |
-                          std::views::transform([](const auto& bindingDescription) {
-                              return VkVertexInputBindingDescription{
-                                  .binding = bindingDescription.binding,
-                                  .stride = bindingDescription.inputRate == snap::rhi::VertexInputRate::Constant ?
-                                                0 :
-                                                bindingDescription.stride,
-                                  .inputRate =
-                                      snap::rhi::backend::vulkan::toVkVertexInputRate(bindingDescription.inputRate)};
-                          }),
-                      std::back_inserter(vertexBindingDescriptions));
+    vertexBindingDescriptions.reserve(info.vertexInputState.bindingDescription.size());
+    std::ranges::copy(
+        std::span(info.vertexInputState.bindingDescription.data(), info.vertexInputState.bindingDescription.size()) |
+            std::views::transform([](const auto& bindingDescription) {
+                return VkVertexInputBindingDescription{
+                    .binding = bindingDescription.binding,
+                    .stride = bindingDescription.inputRate == snap::rhi::VertexInputRate::Constant ?
+                                  0 :
+                                  bindingDescription.stride,
+                    .inputRate = snap::rhi::backend::vulkan::toVkVertexInputRate(bindingDescription.inputRate)};
+            }),
+        std::back_inserter(vertexBindingDescriptions));
 
     std::vector<VkVertexInputAttributeDescription> vertexAttributeDescriptions{};
-    vertexAttributeDescriptions.reserve(info.vertexInputState.attributesCount);
-    std::ranges::copy(
-        std::span(info.vertexInputState.attributeDescription.data(), info.vertexInputState.attributesCount) |
-            std::views::transform([](const auto& attributeDescription) {
-                return VkVertexInputAttributeDescription{
-                    .location = attributeDescription.location,
-                    .binding = attributeDescription.binding,
-                    .format = snap::rhi::backend::vulkan::toVkFormat(attributeDescription.format),
-                    .offset = attributeDescription.offset};
-            }),
-        std::back_inserter(vertexAttributeDescriptions));
+    vertexAttributeDescriptions.reserve(info.vertexInputState.attributeDescription.size());
+    std::ranges::copy(std::span(info.vertexInputState.attributeDescription.data(),
+                                info.vertexInputState.attributeDescription.size()) |
+                          std::views::transform([](const auto& attributeDescription) {
+                              return VkVertexInputAttributeDescription{
+                                  .location = attributeDescription.location,
+                                  .binding = attributeDescription.binding,
+                                  .format = snap::rhi::backend::vulkan::toVkFormat(attributeDescription.format),
+                                  .offset = attributeDescription.offset};
+                          }),
+                      std::back_inserter(vertexAttributeDescriptions));
 
     std::vector<VkPipelineColorBlendAttachmentState> colorBlendAttachmentsState{};
-    colorBlendAttachmentsState.reserve(info.colorBlendState.colorAttachmentsCount);
+    colorBlendAttachmentsState.reserve(info.colorBlendState.colorAttachmentsBlendState.size());
     std::ranges::copy(
-        std::span(info.colorBlendState.colorAttachmentsBlendState.data(), info.colorBlendState.colorAttachmentsCount) |
+        std::span(info.colorBlendState.colorAttachmentsBlendState.data(),
+                  info.colorBlendState.colorAttachmentsBlendState.size()) |
             std::views::transform([](const auto& blendState) {
                 return VkPipelineColorBlendAttachmentState{
                     .blendEnable = static_cast<VkBool32>(blendState.blendEnable ? VK_TRUE : VK_FALSE),
@@ -251,9 +368,9 @@ RenderPipeline::RenderPipeline(snap::rhi::backend::vulkan::Device* device,
         std::back_inserter(colorBlendAttachmentsState));
 
     std::vector<VkFormat> colorAttachmentFormats;
-    colorAttachmentFormats.reserve(info.attachmentFormatsCreateInfo.colorAttachmentFormats.size());
+    colorAttachmentFormats.reserve(info.pipelineRenderingCreateInfo.colorAttachmentFormats.size());
     std::ranges::copy(
-        info.attachmentFormatsCreateInfo.colorAttachmentFormats |
+        info.pipelineRenderingCreateInfo.colorAttachmentFormats |
             std::views::transform([](const auto& format) { return snap::rhi::backend::vulkan::toVkFormat(format); }),
         std::back_inserter(colorAttachmentFormats));
 
@@ -266,59 +383,62 @@ RenderPipeline::RenderPipeline(snap::rhi::backend::vulkan::Device* device,
     auto depthStencilState = buildDepthStencilStateCreateInfo(info.depthStencilState, deviceFeatures);
     auto colorBlendState = buildColorBlendStateCreateInfo(colorBlendAttachmentsState);
     auto dynamicState = buildDynamicStateCreateInfo();
-    auto renderingCreateInfo = buildRenderingCreateInfo(info.attachmentFormatsCreateInfo, colorAttachmentFormats);
+    auto renderingCreateInfo = buildRenderingCreateInfo(info.pipelineRenderingCreateInfo, colorAttachmentFormats);
 
-    this->pipelineLayout = pPipelineLayout->getPipelineLayout();
-    const void* pNext = renderPass != VK_NULL_HANDLE ? nullptr : static_cast<const void*>(&renderingCreateInfo);
+    VkGraphicsPipelineCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    createInfo.pNext = nullptr;
+
+    createInfo.stageCount = shaderStages.size();
+    createInfo.pStages = shaderStages.data();
+
+    createInfo.pVertexInputState = &vertexInputState;
+    createInfo.pInputAssemblyState = &inputAssemblyState;
+    createInfo.pTessellationState = &tessellationState;
+    createInfo.pViewportState = &viewportState;
+    createInfo.pRasterizationState = &rasterizationState;
+    createInfo.pMultisampleState = &multisampleState;
+    createInfo.pDepthStencilState = &depthStencilState;
+    createInfo.pColorBlendState = &colorBlendState;
+    createInfo.pDynamicState = &dynamicState;
+
+    createInfo.layout = pPipelineLayout->getPipelineLayout();
+
+    if (renderPass != VK_NULL_HANDLE) {
+        createInfo.renderPass = renderPass;
+        createInfo.subpass = info.subpass;
+    } else {
+        createInfo.renderPass = VK_NULL_HANDLE;
+        createInfo.subpass = 0;
+        createInfo.pNext = &renderingCreateInfo;
+    }
+
     /**
      * https://registry.khronos.org/vulkan/specs/latest/man/html/VkPipelineCreateFlagBits.html
      */
-    const VkPipelineCreateFlags flags =
-        basePipeline ? VK_PIPELINE_CREATE_DERIVATIVE_BIT : VK_PIPELINE_CREATE_ALLOW_DERIVATIVES_BIT;
-    const VkPipeline basePipelineHandle = basePipeline ? basePipeline->getVkPipeline() : VK_NULL_HANDLE;
-
-    const VkGraphicsPipelineCreateInfo createInfo{
-        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .pNext = pNext,
-        .flags = flags,
-        .stageCount = static_cast<uint32_t>(shaderStages.size()),
-        .pStages = shaderStages.data(),
-        .pVertexInputState = &vertexInputState,
-        .pInputAssemblyState = &inputAssemblyState,
-        .pTessellationState = &tessellationState,
-        .pViewportState = &viewportState,
-        .pRasterizationState = &rasterizationState,
-        .pMultisampleState = &multisampleState,
-        .pDepthStencilState = &depthStencilState,
-        .pColorBlendState = &colorBlendState,
-        .pDynamicState = &dynamicState,
-        .layout = this->pipelineLayout,
-        .renderPass = renderPass,
-        .subpass = renderPass != VK_NULL_HANDLE ? info.subpass : 0u,
-        .basePipelineHandle = basePipelineHandle,
-        .basePipelineIndex = -1,
-    };
+    createInfo.flags = 0;
+    if (basePipeline) {
+        createInfo.flags |= VK_PIPELINE_CREATE_DERIVATIVE_BIT;
+        createInfo.basePipelineHandle = basePipeline->getVkPipeline();
+    } else {
+        createInfo.flags |= VK_PIPELINE_CREATE_ALLOW_DERIVATIVES_BIT;
+        createInfo.basePipelineHandle = VK_NULL_HANDLE;
+    }
+    createInfo.basePipelineIndex = -1;
 
     const bool isNativeReflectionAcquired = (info.pipelineCreateFlags & PipelineCreateFlags::AcquireNativeReflection) ==
                                             PipelineCreateFlags::AcquireNativeReflection;
     if (isNativeReflectionAcquired) {
-        const auto& stagesTransformView =
-            info.stages | std::ranges::views::transform([&](const auto& stage) {
-                SNAP_RHI_VALIDATE(validationLayer,
-                                  stage != nullptr,
-                                  snap::rhi::ReportLevel::CriticalError,
-                                  snap::rhi::ValidationTag::CreateOp,
-                                  "[Vulkan::RenderPipeline] ShaderModule in stages must be not null");
-                auto* shaderModule =
-                    snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::ShaderModule>(stage);
-                return shaderModule->getEntryPointReflection();
-            });
-        for (const auto* stageReflection : stagesTransformView) {
-            SNAP_RHI_VALIDATE(validationLayer,
-                              stageReflection != nullptr,
-                              snap::rhi::ReportLevel::CriticalError,
-                              snap::rhi::ValidationTag::CreateOp,
-                              "[Vulkan::RenderPipeline] ShaderModule reflection must be not null");
+        bool reflectionValid = true;
+        for (const auto& stage : info.stages) {
+            auto* shaderModule =
+                snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::ShaderModule>(stage);
+            const auto* stageReflection = shaderModule->getEntryPointReflection();
+            if (stageReflection == nullptr) {
+                SNAP_RHI_LOGE("[Vulkan::RenderPipeline] ShaderModule reflection must be not null");
+                reflectionValid = false;
+                continue;
+            }
             if (reflection != std::nullopt) {
                 if (stageReflection->entryPointInfo.stage == snap::rhi::ShaderStage::Vertex) {
                     reflection->vertexAttributes = stageReflection->vertexAttributes;
@@ -332,12 +452,7 @@ RenderPipeline::RenderPipeline(snap::rhi::backend::vulkan::Device* device,
                     if (itr == reflection->descriptorSetInfos.end()) {
                         reflection->descriptorSetInfos.push_back(dsReflection);
                     } else {
-                        SNAP_RHI_VALIDATE(validationLayer,
-                                          dsReflection == *itr,
-                                          snap::rhi::ReportLevel::CriticalError,
-                                          snap::rhi::ValidationTag::CreateOp,
-                                          "[Vulkan::RenderPipeline] RenderPipeline should have the same reflection for "
-                                          "each stage for the same DescriptoSet binding");
+                        mergeDescriptorSetReflection(*itr, dsReflection);
                     }
                 }
             } else {
@@ -347,14 +462,76 @@ RenderPipeline::RenderPipeline(snap::rhi::backend::vulkan::Device* device,
                 };
             }
         }
+        if (!reflectionValid) {
+            return;
+        }
     }
 
     VkResult result = vkCreateGraphicsPipelines(vkDevice, pipelineCache, 1, &createInfo, nullptr, &pipeline);
-    SNAP_RHI_VALIDATE(validationLayer,
-                      result == VK_SUCCESS,
-                      snap::rhi::ReportLevel::CriticalError,
-                      snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::RenderPipeline] Cannot create RenderPipeline");
+    if (result != VK_SUCCESS) {
+        SNAP_RHI_LOGE("[Vulkan::RenderPipeline] vkCreateGraphicsPipelines failed (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
+        SNAP_RHI_LOGE("  flags=0x%x, stageCount=%u", createInfo.flags, createInfo.stageCount);
+        for (uint32_t i = 0; i < createInfo.stageCount; ++i) {
+            SNAP_RHI_LOGE("  stage[%u]: stageFlagBits=0x%x, module=%p, entryPoint=\"%s\"",
+                          i,
+                          static_cast<unsigned>(createInfo.pStages[i].stage),
+                          reinterpret_cast<const void*>(createInfo.pStages[i].module),
+                          createInfo.pStages[i].pName ? createInfo.pStages[i].pName : "(null)");
+        }
+        SNAP_RHI_LOGE("  vertexBindings=%u (max=%u), vertexAttributes=%u (max=%u)",
+                      createInfo.pVertexInputState->vertexBindingDescriptionCount,
+                      deviceLimits.maxVertexInputBindings,
+                      createInfo.pVertexInputState->vertexAttributeDescriptionCount,
+                      deviceLimits.maxVertexInputAttributes);
+        SNAP_RHI_LOGE("  maxVertexOutputComponents=%u, maxFragmentInputComponents=%u",
+                      deviceLimits.maxVertexOutputComponents,
+                      deviceLimits.maxFragmentInputComponents);
+        for (const auto& stage : info.stages) {
+            auto* sm = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::ShaderModule>(stage);
+            if (const auto* ref = sm->getEntryPointReflection()) {
+                SNAP_RHI_LOGE("  shader \"%s\": inputComponents=%u, outputComponents=%u",
+                              ref->entryPointInfo.name.c_str(),
+                              ref->inputComponentCount,
+                              ref->outputComponentCount);
+            }
+        }
+        SNAP_RHI_LOGE("  topology=%d, rasterizerDiscard=%d, polygonMode=%d, cullMode=0x%x",
+                      static_cast<int>(createInfo.pInputAssemblyState->topology),
+                      createInfo.pRasterizationState->rasterizerDiscardEnable,
+                      static_cast<int>(createInfo.pRasterizationState->polygonMode),
+                      createInfo.pRasterizationState->cullMode);
+        SNAP_RHI_LOGE("  samples=%d, depthTest=%d, depthWrite=%d, stencilTest=%d",
+                      static_cast<int>(createInfo.pMultisampleState->rasterizationSamples),
+                      createInfo.pDepthStencilState->depthTestEnable,
+                      createInfo.pDepthStencilState->depthWriteEnable,
+                      createInfo.pDepthStencilState->stencilTestEnable);
+        SNAP_RHI_LOGE("  colorBlendAttachments=%u", createInfo.pColorBlendState->attachmentCount);
+        for (uint32_t i = 0; i < createInfo.pColorBlendState->attachmentCount; ++i) {
+            SNAP_RHI_LOGE("    attachment[%u]: blendEnable=%d, writeMask=0x%x",
+                          i,
+                          createInfo.pColorBlendState->pAttachments[i].blendEnable,
+                          createInfo.pColorBlendState->pAttachments[i].colorWriteMask);
+        }
+        if (renderPass != VK_NULL_HANDLE) {
+            SNAP_RHI_LOGE("  renderPass=%p, subpass=%u", reinterpret_cast<const void*>(renderPass), createInfo.subpass);
+        } else {
+            SNAP_RHI_LOGE("  dynamicRendering: colorFormats=%u, depthFormat=%d, stencilFormat=%d",
+                          renderingCreateInfo.colorAttachmentCount,
+                          static_cast<int>(renderingCreateInfo.depthAttachmentFormat),
+                          static_cast<int>(renderingCreateInfo.stencilAttachmentFormat));
+            for (uint32_t i = 0; i < renderingCreateInfo.colorAttachmentCount; ++i) {
+                SNAP_RHI_LOGE(
+                    "    colorFormat[%u]=%d", i, static_cast<int>(renderingCreateInfo.pColorAttachmentFormats[i]));
+            }
+        }
+        SNAP_RHI_LOGE("  layout=%p, basePipeline=%p, pipelineCache=%p",
+                      reinterpret_cast<const void*>(createInfo.layout),
+                      reinterpret_cast<const void*>(createInfo.basePipelineHandle),
+                      reinterpret_cast<const void*>(pipelineCache));
+        pipeline = VK_NULL_HANDLE;
+    }
 }
 
 RenderPipeline::~RenderPipeline() {
@@ -369,7 +546,7 @@ RenderPipeline::~RenderPipeline() {
 void RenderPipeline::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    setVkObjectDebugName(vkDevice, VK_OBJECT_TYPE_PIPELINE, reinterpret_cast<uint64_t>(pipeline), label.data());
+    setVkObjectDebugName(vkDevice, VK_OBJECT_TYPE_PIPELINE, reinterpret_cast<uint64_t>(pipeline), label);
 #endif
 }
 } // namespace snap::rhi::backend::vulkan

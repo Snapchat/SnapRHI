@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <functional>
 #include <memory>
+#include <snap/rhi/CommandPool.hpp>
 #include <string>
 
 namespace snap::rhi::demo {
@@ -39,6 +40,7 @@ protected:
 
     std::shared_ptr<snap::rhi::Device> device = nullptr;
     snap::rhi::CommandQueue* commandQueue = nullptr;
+    std::shared_ptr<snap::rhi::CommandPool> commandPool = nullptr;
 
     std::unique_ptr<TriangleRenderer> triangleRenderer = nullptr;
 };

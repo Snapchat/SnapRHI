@@ -1,5 +1,6 @@
 #include "snap/rhi/backend/vulkan/QueryPool.h"
 #include "snap/rhi/backend/vulkan/Device.h"
+#include "snap/rhi/backend/vulkan/Utils.hpp"
 
 namespace {
 constexpr auto INVALID = std::chrono::nanoseconds::max();
@@ -33,8 +34,10 @@ QueryPool::QueryPool(Device* device, const snap::rhi::QueryPoolCreateInfo& info)
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::QueryPool] failed to create pool with size %d",
-                      static_cast<int>(queryPoolSize));
+                      "[Vulkan::QueryPool] failed to create pool with size %d (VkResult=%d, %s)",
+                      static_cast<int>(queryPoolSize),
+                      static_cast<int>(result),
+                      vkResultToString(result));
 }
 
 QueryPool::~QueryPool() {
@@ -62,11 +65,16 @@ QueryPool::Result QueryPool::getResults(uint32_t firstQuery,
                                             kReadSize_t,
                                             VK_QUERY_RESULT_64_BIT);
     SNAP_RHI_VALIDATE(validationLayer,
-                      result == VK_SUCCESS,
+                      result == VK_SUCCESS || result == VK_NOT_READY,
                       snap::rhi::ReportLevel::Warning,
                       snap::rhi::ValidationTag::QueryPoolOp,
-                      "[Vulkan::QueryPool::getResults] failed to get query pool results");
-    if (result != VK_SUCCESS) {
+                      "[Vulkan::QueryPool::getResults] failed to get query pool results (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
+    if (result != VK_SUCCESS && result != VK_NOT_READY) {
+        return Result::Error;
+    }
+    if (result == VK_NOT_READY) {
         return Result::NotReady;
     }
     for (std::size_t i = 0; i < readout.size(); ++i) {
@@ -96,11 +104,14 @@ QueryPool::Result QueryPool::getResultsAndAvailabilities(uint32_t firstQuery,
                                             2 * kReadSize_t,
                                             VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
     SNAP_RHI_VALIDATE(validationLayer,
-                      result == VK_SUCCESS,
+                      result == VK_SUCCESS || result == VK_NOT_READY,
                       snap::rhi::ReportLevel::Warning,
                       snap::rhi::ValidationTag::QueryPoolOp,
-                      "[Vulkan::QueryPool::getResultsAndAvailabilities] failed to get query pool results");
-    if (result != VK_SUCCESS) {
+                      "[Vulkan::QueryPool::getResultsAndAvailabilities] failed to get query pool results "
+                      "(VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
+    if (result != VK_SUCCESS && result != VK_NOT_READY) {
         return Result::Error;
     }
     bool allAvail = true;

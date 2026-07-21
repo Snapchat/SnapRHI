@@ -28,10 +28,9 @@ class Device;
  *
  * ## Reflection
  * `getReflectionInfo()` may return shader/pipeline reflection information (descriptor set layouts, bindings, etc.).
- * Reflection availability is backend- and flag-dependent:
- * - OpenGL/Metal typically populate reflection after pipeline creation/synchronization.
- * - Vulkan may populate reflection only if `PipelineCreateFlags::AcquireNativeReflection` was requested and the shader
- *   module provides reflection data.
+ * Reflection availability is device- and flag-dependent: some devices populate it automatically after pipeline
+ * creation, others only when `PipelineCreateFlags::AcquireNativeReflection` was requested and the shader module
+ * provides reflection data.
  */
 class ComputePipeline : public snap::rhi::DeviceChild {
 public:
@@ -48,11 +47,11 @@ public:
     /**
      * @brief Returns reflection information for this pipeline, if available.
      *
-     * @return An optional reflection structure. If reflection is not available on the active backend (or was not
+     * @return An optional reflection structure. If reflection is not available on the active device (or was not
      * requested), the optional may be empty.
      *
-     * @note Some backends may perform lazy synchronization before returning reflection (e.g., OpenGL/Metal ensure the
-     * pipeline is compiled/ready before exposing reflection).
+     * @note This call may synchronize lazily: on some devices it blocks until the pipeline is compiled/ready before
+     * exposing reflection.
      */
     virtual const std::optional<reflection::ComputePipelineInfo>& getReflectionInfo() const;
 

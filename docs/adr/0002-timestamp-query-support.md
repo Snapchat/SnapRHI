@@ -1,7 +1,12 @@
 # 1. Timestamp Query Support
 
 Date: 2025-10-30
-Status: Accepted
+Status: Accepted (timestamp *write* mechanism superseded by [ADR-0005](0005-pass-boundary-timestamp-writes.md))
+
+> **Note:** The mid-encoder `writeTimestamp(...)` / `TimestampLocation` write mechanism described
+> below was superseded by the pass-boundary model in ADR-0005 because it is unimplementable on Apple
+> Silicon Metal. The capability flag, pool creation, reset semantics, and nanosecond retrieval
+> contract remain as described here.
 
 ## Context
 High‑quality GPU performance profiling is critical for frame time optimization, regression detection, and comparative backend analysis in SnapRHI. Prior to this change, applications had no standardized, cross‑backend mechanism to measure fine‑grained GPU intervals (e.g., encoder section durations, asynchronous blit costs). Each native API (Vulkan, Metal, OpenGL/ES) exposes timestamp or counter sampling primitives with subtle differences: lifecycle management (reset vs implicit reuse), result availability semantics, units (raw tick vs nanoseconds), and resolution constraints. A unified abstraction is required to:

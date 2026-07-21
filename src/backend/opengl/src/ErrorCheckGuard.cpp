@@ -49,45 +49,35 @@ std::pair<GLenum, std::string> getGLErrorAndMessage() {
     return result;
 }
 
-void checkGLError(const std::function<void()>& onErrorCallback) noexcept(false) {
-    std::pair<GLenum, std::string> errorWithMessage = getGLErrorAndMessage();
+} // unnamed namespace
+
+namespace snap::rhi::backend::opengl {
+template<>
+void ErrorCheckGuard<true>::handleOpenGLErrors() {
+    if (device == nullptr) {
+        return;
+    }
+
+    auto errorWithMessage = getGLErrorAndMessage();
     if (errorWithMessage.first != GL_NO_ERROR) {
         onErrorCallback();
     }
-
-    int count = std::uncaught_exceptions();
-    if (count) {
+    if (std::uncaught_exceptions() != 0) {
         return;
     }
 
     if (errorWithMessage.first == GL_OUT_OF_MEMORY) {
         snap::rhi::common::throwException<snap::rhi::backend::opengl::OpenGLOutOfMemoryException>(
             errorWithMessage.second);
-    } else if (errorWithMessage.first != GL_NO_ERROR) {
+    }
+    if (errorWithMessage.first != GL_NO_ERROR) {
         snap::rhi::common::throwException<snap::rhi::backend::opengl::OpenGLErrorException>(errorWithMessage.first,
                                                                                             errorWithMessage.second);
     }
 }
 
-void handleOpenGLErrors(snap::rhi::backend::opengl::Device* device,
-                        const std::function<void()>& onErrorCallback) noexcept(false) {
-    if (!device) {
-        return;
-    }
-
-    checkGLError(onErrorCallback);
-}
-} // unnamed namespace
-
-namespace snap::rhi::backend::opengl {
-ErrorCheckGuard::ErrorCheckGuard(snap::rhi::backend::opengl::Device* glDevice,
-                                 bool isEnabled,
-                                 std::function<void()>&& callback)
-    : device(isEnabled ? glDevice : nullptr), onErrorCallback(std::move(callback)) {
-    handleOpenGLErrors(device, onErrorCallback);
-}
-
-ErrorCheckGuard::~ErrorCheckGuard() noexcept(false) {
-    handleOpenGLErrors(device, onErrorCallback);
+template<>
+ErrorCheckGuard<true>::~ErrorCheckGuard() noexcept(false) {
+    handleOpenGLErrors();
 }
 } // namespace snap::rhi::backend::opengl

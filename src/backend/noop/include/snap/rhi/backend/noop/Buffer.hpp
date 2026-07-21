@@ -20,6 +20,8 @@ public:
 
     void invalidateMappedMemoryRanges(std::span<const snap::rhi::MappedMemoryRange> ranges) override {}
 
+    uint64_t getCPUMemoryUsage() const override;
+
 private:
     std::unique_ptr<std::byte[]> bufferData;
 };

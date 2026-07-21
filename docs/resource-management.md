@@ -19,14 +19,21 @@ This document defines the authoritative contracts for resource lifetime, referen
 
 ## 1. Resource Lifetime & Reference Retention
 
-SnapRHI provides two resource retention modes controlled by `CommandBufferCreateFlags`. Understanding when SnapRHI retains references—and when it does not—is critical for avoiding use-after-free bugs.
+SnapRHI provides two resource retention modes selected per command pool by
+`CommandPoolCreateFlags::UnretainedResources`. Every command buffer allocated from one pool uses the same mode.
+Understanding when SnapRHI retains references, and when it only observes them for validation, is critical for avoiding
+use-after-free bugs.
 
 ### 1.1 CommandBuffer Retention Modes
 
 | Mode | Flag | SnapRHI Behavior | Application Responsibility |
 |------|------|------------------|---------------------------|
-| **Retained** | `CommandBufferCreateFlags::None` | SnapRHI retains strong references to all resources bound to the CommandBuffer | Resources must be alive until **bound** to CommandBuffer |
-| **Unretained** | `CommandBufferCreateFlags::UnretainedResources` | SnapRHI does **not** retain resource references | Resources (and CommandBuffer itself) must be alive until **GPU completes** all related work |
+| **Retained** | `UnretainedResources` absent (default) | SnapRHI retains resources when they are referenced by a recording and retains submitted CommandBuffers until their GPU work completes | Keep each resource alive until the command that references it is recorded |
+| **Unretained** | `CommandPoolCreateFlags::UnretainedResources` | SnapRHI does **not** add strong references for recorded resources or submitted CommandBuffers | Keep every referenced resource and the CommandBuffer itself alive until **GPU completion** |
+
+With slow validation enabled, unretained submissions store weak lifetime observations. This can report a resource or
+CommandBuffer released while its submission is still in flight without changing the application's ownership or
+delaying its final release.
 
 ### 1.2 Per-Resource Retention Rules
 
@@ -37,9 +44,9 @@ SnapRHI provides two resource retention modes controlled by `CommandBufferCreate
 │ SnapRHI does NOT retain attachment texture references.                      │
 │                                                                             │
 │ Lifetime requirement:                                                       │
-│   • CommandBufferCreateFlags::None                                          │
+│   • UnretainedResources absent (default)                                    │
 │       → Attachments must be alive until Framebuffer is bound to CommandBuffer│
-│   • CommandBufferCreateFlags::UnretainedResources                           │
+│   • CommandPoolCreateFlags::UnretainedResources                             │
 │       → Attachments must be alive until GPU finishes all related work       │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -60,12 +67,13 @@ SnapRHI provides two resource retention modes controlled by `CommandBufferCreate
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ SnapRHI does NOT retain bound resource references.                          │
+│ DescriptorSet writes do NOT retain bound resource references.              │
 │                                                                             │
 │ Lifetime requirement (applies to ALL bound resources AND DescriptorPool):   │
-│   • CommandBufferCreateFlags::None                                          │
-│       → Resources must be alive until DescriptorSet is bound to CommandBuffer│
-│   • CommandBufferCreateFlags::UnretainedResources                           │
+│   • UnretainedResources absent (default)                                    │
+│       → Resources must be alive until binding; the CommandBuffer then       │
+│         snapshots strong references to the set, pool, and current resources │
+│   • CommandPoolCreateFlags::UnretainedResources                             │
 │       → Resources must be alive until GPU finishes all related work         │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -74,19 +82,27 @@ SnapRHI provides two resource retention modes controlled by `CommandBufferCreate
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ Resource lifetime depends on CommandBufferCreateFlags:                       │
+│ Resource lifetime depends on the owning CommandPool's creation flags:       │
 │                                                                             │
-│ • CommandBufferCreateFlags::None (default):                                 │
+│ • UnretainedResources absent (default):                                     │
 │     Resources must be alive at least until they are first used/bound        │
 │     in the CommandBuffer (SnapRHI retains refs after binding)               │
 │                                                                             │
-│ • CommandBufferCreateFlags::UnretainedResources:                            │
+│ • CommandPoolCreateFlags::UnretainedResources:                              │
 │     ALL resources AND the CommandBuffer itself must remain alive until      │
 │     GPU finishes processing the CommandBuffer                               │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 1.3 Synchronization Primitive Reuse
+### 1.3 CommandPool Lifetime
+
+The application must keep a CommandPool alive until every CommandBuffer allocated from it has been released and all
+of its GPU work has completed. An implementation may retain the pool internally to make cleanup robust, but that does
+not relax the public contract. In retained mode, a submitted CommandBuffer can keep occupying a pool slot after the
+application drops its reference; the slot returns after GPU completion and submission reclamation. For an unretained
+pool, release each CommandBuffer only after its GPU work completes.
+
+### 1.4 Synchronization Primitive Reuse
 
 #### Fence
 - **Reuse condition:** Can only be reused after GPU has finished all work associated with it
@@ -105,7 +121,8 @@ SnapRHI is designed for multithreaded engines but requires explicit synchronizat
 
 | Object Type | Thread Safety | Notes |
 |-------------|---------------|-------|
-| **Device** | ✅ Thread-safe | Resource creation methods can be called from any thread |
+| **Device** | ✅ Thread-safe | Resource creation methods can be called from any thread, except command buffer allocation follows its pool contract |
+| **CommandPool** | ❌ Not thread-safe | Allocation, recording, reset, and command buffer release/destruction require external synchronization |
 | **CommandBuffer** | ❌ Not thread-safe | No simultaneous access from multiple threads allowed |
 | **CommandQueue** | ❌ Not thread-safe | No simultaneous access from multiple threads allowed |
 | **DescriptorPool** | ⚠️ Partially safe | Allocation of new DescriptorSets must be protected from simultaneous access |
@@ -142,7 +159,27 @@ queue->submitCommandBuffer(commandBuffer);
 - `waitForScheduled()` / `waitForComplete()` only affect commands submitted under the **current DeviceContext**
 - Cross-queue synchronization requires explicit semaphores or fences
 
-### 2.3 DescriptorPool
+### 2.3 CommandPool and CommandBuffer
+
+A CommandPool and every CommandBuffer allocated from it form one external-synchronization domain. Protect all of the
+following operations against each other:
+
+- CommandBuffer allocation from the pool
+- Command recording and submission finalization
+- Individual or pool-wide reset
+- Releasing the final CommandBuffer reference, including destruction
+- CommandPool destruction
+
+Operations using different pools may run concurrently, subject to the thread-safety contracts of other shared
+objects such as CommandQueue. A typical design owns one CommandPool per recording thread:
+
+```cpp
+std::lock_guard<std::mutex> lock(commandPoolMutex);
+auto commandBuffer = device->createCommandBuffer({.commandPool = commandPool.get()});
+// Record, submit as required, and release under the pool's synchronization policy.
+```
+
+### 2.4 DescriptorPool
 
 ```cpp
 // Allocation must be protected

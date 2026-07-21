@@ -24,7 +24,7 @@ public:
 private:
     VkDevice vkDevice = VK_NULL_HANDLE;
     const snap::rhi::backend::common::ValidationLayer& validationLayer;
-    const float nsPerGpuTick = 0;
+    const double nsPerGpuTick = 0;
     VkQueryPool queryPool = VK_NULL_HANDLE;
     std::vector<uint64_t> scratch;
 };

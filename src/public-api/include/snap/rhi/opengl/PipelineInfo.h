@@ -80,6 +80,37 @@ struct PipelineResourceInfo {
 };
 
 /**
+ * @brief Defines a pairing between a distinct Texture resource and a Sampler resource.
+ *
+ * @details
+ * Modern graphics APIs (Vulkan, Metal, DX12) often treat Textures (Sampled Images)
+ * and Samplers as completely separate objects that can be mixed and matched freely.
+ *
+ * In OpenGL, these concepts are tied together at the "Texture Unit" level. To emulate
+ * separate descriptors, the engine must know which logical Texture binding pairs with
+ * which logical Sampler binding for a specific shader operation.
+ *
+ * During bind time:
+ * 1. The backend reads the texture handle from `textureBinding`.
+ * 2. The backend reads the sampler object handle from `samplerBinding`.
+ * 3. Both are bound to the *same* OpenGL Texture Unit index (e.g., `GL_TEXTURE0`).
+ */
+struct CombinedTextureSamplerInfo {
+    /**
+     * @brief The logical binding location of the Texture (Image) resource.
+     */
+    ResourceBinding textureBinding;
+
+    /**
+     * @brief The logical binding location of the Sampler resource.
+     */
+    ResourceBinding samplerBinding;
+
+    constexpr friend auto operator<=>(const CombinedTextureSamplerInfo&,
+                                      const CombinedTextureSamplerInfo&) noexcept = default;
+};
+
+/**
  * @brief Aggregates all active resource mappings for a specific OpenGL Pipeline (Program).
  *
  * @details
@@ -93,6 +124,14 @@ struct PipelineInfo {
      * @brief A flat list of all active resources referenced by the shader program.
      */
     std::vector<PipelineResourceInfo> resources;
+
+    /**
+     * @brief Texture-Sampler pairs to be combined onto the same texture unit.
+     *
+     * @note Typically populated via shader reflection. Applies to both render and
+     * compute pipelines.
+     */
+    std::vector<CombinedTextureSamplerInfo> combinedTextureSamplerInfos;
 
     constexpr friend auto operator<=>(const PipelineInfo&, const PipelineInfo&) noexcept = default;
 };

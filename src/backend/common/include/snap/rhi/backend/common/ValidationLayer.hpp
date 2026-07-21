@@ -32,21 +32,31 @@ public:
     ValidationLayer(ValidationLayer&&) = default;
     ValidationLayer& operator=(ValidationLayer&&) = default;
 
+    /// Whether this report is present in the current build. Non-critical reports remain subject to runtime filters.
+    [[nodiscard]] static constexpr bool isValidationCompiled(snap::rhi::ReportLevel reportLevel,
+                                                             snap::rhi::ValidationTag tags) noexcept {
+        return static_cast<uint64_t>(reportLevel) >= static_cast<uint64_t>(snap::rhi::ReportLevel::CriticalError) ||
+               (((static_cast<uint64_t>(tags) & snap::rhi::EnabledValidationTags) != 0) &&
+                static_cast<uint64_t>(reportLevel) >= SNAP_RHI_ENABLED_REPORT_LEVEL);
+    }
+
+/*
+ * ReportLevel::CriticalError bypasses the compile-time tag/level gates and the runtime filters: it is compiled into
+ * every configuration and always ends in a throw (see reportImpl). Use it only for failures after which continuing
+ * is invalid (e.g. the driver refusing to create an object); everything recoverable belongs to lower levels.
+ */
 #define SNAP_RHI_VALIDATE(layer, condition, reportLevel, tags, ...)                                                    \
-    if constexpr ((static_cast<uint64_t>(tags) & (snap::rhi::EnabledValidationTags)) &&                                \
-                  (static_cast<uint64_t>(reportLevel) >= SNAP_RHI_ENABLED_REPORT_LEVEL)) {                             \
+    if constexpr (::snap::rhi::backend::common::ValidationLayer::isValidationCompiled((reportLevel), (tags))) {        \
         (layer).validate((condition), (reportLevel), (tags), __VA_ARGS__);                                             \
     }
 
 #define SNAP_RHI_REPORT(layer, reportLevel, tags, ...)                                                                 \
-    if constexpr ((static_cast<uint64_t>(tags) & (snap::rhi::EnabledValidationTags)) &&                                \
-                  (static_cast<uint64_t>(reportLevel) >= SNAP_RHI_ENABLED_REPORT_LEVEL)) {                             \
+    if constexpr (::snap::rhi::backend::common::ValidationLayer::isValidationCompiled((reportLevel), (tags))) {        \
         (layer).report((reportLevel), (tags), __VA_ARGS__);                                                            \
     }
 
 #define SNAP_RHI_VALIDATE_WITH_CUSTOM_FUNC(reportLevel, tags, customValidateFunc)                                      \
-    if constexpr ((static_cast<uint64_t>(tags) & (snap::rhi::EnabledValidationTags)) &&                                \
-                  (static_cast<uint64_t>(reportLevel) >= SNAP_RHI_ENABLED_REPORT_LEVEL)) {                             \
+    if constexpr (::snap::rhi::backend::common::ValidationLayer::isValidationCompiled((reportLevel), (tags))) {        \
         customValidateFunc();                                                                                          \
     }
 
@@ -83,8 +93,9 @@ public:
                                        snap::rhi::ValidationTag msgValidationTags,
                                        snap::rhi::common::zstring_view fmt,
                                        Args&&... args) const {
-        if (((msgValidationTags & enabledTags) != snap::rhi::ValidationTag::None) &&
-            (this->reportLevel <= msgReportLevel)) {
+        if ((msgReportLevel >= snap::rhi::ReportLevel::CriticalError) ||
+            (((msgValidationTags & enabledTags) != snap::rhi::ValidationTag::None) &&
+             (this->reportLevel <= msgReportLevel))) {
             reportMessage(msgReportLevel, msgValidationTags, fmt, std::forward<Args>(args)...);
         }
     }

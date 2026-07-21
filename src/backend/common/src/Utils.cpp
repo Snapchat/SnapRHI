@@ -1,4 +1,5 @@
 #include "snap/rhi/backend/common/Utils.hpp"
+#include "snap/rhi/DescriptorSet.hpp"
 #include "snap/rhi/backend/common/CommandBuffer.h"
 #include "snap/rhi/backend/common/Device.hpp"
 #include "snap/rhi/backend/common/Logging.hpp"
@@ -80,19 +81,19 @@ bool haveSamePrefix(const std::string& src, const std::string& prefix) {
     return pStr == prefix;
 }
 
-AttachmentFormatsCreateInfo convertToAttachmentFormatsCreateInfo(
+PipelineRenderingCreateInfo convertToPipelineRenderingCreateInfo(
     const snap::rhi::RenderPassCreateInfo& renderPassCreateInfo, const bool stencilEnable) {
-    AttachmentFormatsCreateInfo result{};
+    PipelineRenderingCreateInfo result{};
 
-    if (renderPassCreateInfo.subpassCount > 1) {
-        snap::rhi::common::throwException("[SnapRHI Metal] supports only 1 subpasss");
+    if (renderPassCreateInfo.subpasses.size() != 1) {
+        snap::rhi::common::throwException("[SnapRHI Metal] supports only 1 subpass");
     }
     const auto& subpassDescription = renderPassCreateInfo.subpasses[0];
 
-    result.colorAttachmentFormats.resize(subpassDescription.colorAttachmentCount);
-    for (uint32_t i = 0; i < subpassDescription.colorAttachmentCount; ++i) {
+    result.colorAttachmentFormats.resize(subpassDescription.colorAttachments.size());
+    for (uint32_t i = 0; i < subpassDescription.colorAttachments.size(); ++i) {
         const uint32_t attachmentIdx = subpassDescription.colorAttachments[i].attachment;
-        assert(attachmentIdx < renderPassCreateInfo.attachmentCount);
+        assert(attachmentIdx < renderPassCreateInfo.attachments.size());
 
         const auto& attachmentInfo = renderPassCreateInfo.attachments[attachmentIdx];
         result.colorAttachmentFormats[i] = attachmentInfo.format;
@@ -311,6 +312,10 @@ void reportCapabilities(const snap::rhi::Capabilities& caps,
         << "maxVertexInputBindingStride=" << caps.maxVertexInputBindingStride << '\n'
         << "maxVertexAttribDivisor=" << caps.maxVertexAttribDivisor << '\n'
         << "maxBoundDescriptorSets=" << caps.maxBoundDescriptorSets << '\n'
+        << "bindlessSupport=" << static_cast<uint32_t>(caps.bindlessSupport) << '\n'
+        << "bindlessBindingFlags=" << static_cast<uint32_t>(caps.bindlessBindingFlags) << '\n'
+        << "maxDescriptorSetUniformBuffersDynamic=" << caps.maxDescriptorSetUniformBuffersDynamic << '\n'
+        << "maxDescriptorSetStorageBuffersDynamic=" << caps.maxDescriptorSetStorageBuffersDynamic << '\n'
         << "maxComputeWorkGroupInvocations=" << caps.maxComputeWorkGroupInvocations << '\n'
         << "threadExecutionWidth=" << caps.threadExecutionWidth << '\n'
         << "minUniformBufferOffsetAlignment=" << caps.minUniformBufferOffsetAlignment << '\n'
@@ -424,7 +429,33 @@ void reportCapabilities(const snap::rhi::Capabilities& caps,
                                               "BC7_sRGBA",
                                               "BC7_RGBA",
                                               "ASTC_4x4_Unorm",
-                                              "ASTC_4x4_sRGB"};
+                                              "ASTC_4x4_sRGB",
+                                              "ASTC_5x4_Unorm",
+                                              "ASTC_5x4_sRGB",
+                                              "ASTC_5x5_Unorm",
+                                              "ASTC_5x5_sRGB",
+                                              "ASTC_6x5_Unorm",
+                                              "ASTC_6x5_sRGB",
+                                              "ASTC_6x6_Unorm",
+                                              "ASTC_6x6_sRGB",
+                                              "ASTC_8x5_Unorm",
+                                              "ASTC_8x5_sRGB",
+                                              "ASTC_8x6_Unorm",
+                                              "ASTC_8x6_sRGB",
+                                              "ASTC_8x8_Unorm",
+                                              "ASTC_8x8_sRGB",
+                                              "ASTC_10x5_Unorm",
+                                              "ASTC_10x5_sRGB",
+                                              "ASTC_10x6_Unorm",
+                                              "ASTC_10x6_sRGB",
+                                              "ASTC_10x8_Unorm",
+                                              "ASTC_10x8_sRGB",
+                                              "ASTC_10x10_Unorm",
+                                              "ASTC_10x10_sRGB",
+                                              "ASTC_12x10_Unorm",
+                                              "ASTC_12x10_sRGB",
+                                              "ASTC_12x12_Unorm",
+                                              "ASTC_12x12_sRGB"};
     static_assert(sizeof(kPixelFormatNames) / sizeof(kPixelFormatNames[0]) ==
                       static_cast<size_t>(snap::rhi::PixelFormat::Count),
                   "PixelFormat names table size mismatch");
@@ -520,8 +551,8 @@ void reportCapabilities(const snap::rhi::Capabilities& caps,
         validationLayer, snap::rhi::ReportLevel::Info, snap::rhi::ValidationTag::CreateOp, "%s", oss.str().c_str());
 }
 
-snap::rhi::backend::common::TextureInteropSyncInfo processTextureInterop(std::span<snap::rhi::CommandBuffer*> buffers,
-                                                                         snap::rhi::Fence*& fence) {
+snap::rhi::backend::common::TextureInteropSyncInfo processTextureInterop(
+    std::span<snap::rhi::CommandBuffer* const> buffers, snap::rhi::Fence*& fence) {
     if (buffers.empty()) {
         return {};
     }
@@ -662,7 +693,24 @@ snap::rhi::TextureViewCreateInfo buildTextureViewCreateInfo(const snap::rhi::Tex
                                                             const snap::rhi::TextureViewCreateInfo& targetView) {
     snap::rhi::TextureViewCreateInfo result = targetView;
     result.viewInfo = buildTextureViewInfo(srcView.viewInfo, targetView.viewInfo);
-    result.texture = srcView.texture;
+    result.texture = targetView.texture;
     return result;
+}
+
+size_t countDynamicDescriptors(snap::rhi::DescriptorSetLayout* setLayout,
+                               const snap::rhi::DescriptorSet* descriptorSet) {
+    if (!setLayout) {
+        return 0;
+    }
+    size_t count = 0;
+    for (const auto& binding : setLayout->getCreateInfo().bindings) {
+        if (binding.descriptorType == snap::rhi::DescriptorType::UniformBufferDynamic ||
+            binding.descriptorType == snap::rhi::DescriptorType::StorageBufferDynamic) {
+            count += binding.isUnboundedArray() && descriptorSet ?
+                         descriptorSet->getCreateInfo().variableDescriptorCount :
+                         binding.effectiveDescriptorCount();
+        }
+    }
+    return count;
 }
 } // namespace snap::rhi::backend::common

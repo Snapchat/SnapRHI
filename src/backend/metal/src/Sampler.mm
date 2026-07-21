@@ -1,5 +1,6 @@
 #include "snap/rhi/backend/metal/Sampler.h"
 #include "snap/rhi/backend/metal/Device.h"
+#include "snap/rhi/backend/metal/MetalFeatureSupport.h"
 #include "snap/rhi/backend/metal/Utils.h"
 #include "snap/rhi/common/Throw.h"
 
@@ -113,9 +114,7 @@ Sampler::Sampler(Device* mtlDevice, const snap::rhi::SamplerCreateInfo& info) : 
     samplerDesc.supportArgumentBuffers = YES;
 
     sampler = [mtlDevice->getMtlDevice() newSamplerStateWithDescriptor:samplerDesc];
-    if (@available(macOS 13.00, ios 16.0, *)) {
-        gpuResourceID = sampler.gpuResourceID._impl;
-    }
+    gpuResourceID = samplerGpuResourceID(sampler);
 }
 
 const id<MTLSamplerState>& Sampler::getSampler() const {

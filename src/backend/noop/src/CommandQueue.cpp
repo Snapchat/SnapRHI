@@ -7,10 +7,10 @@ CommandQueue::CommandQueue(snap::rhi::backend::common::Device* device) : snap::r
 
 CommandQueue::~CommandQueue() {}
 
-void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphores,
+void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore* const> waitSemaphores,
                                   std::span<const snap::rhi::PipelineStageBits> waitDstStageMask,
-                                  std::span<snap::rhi::CommandBuffer*> buffers,
-                                  std::span<snap::rhi::Semaphore*> signalSemaphores,
+                                  std::span<snap::rhi::CommandBuffer* const> buffers,
+                                  std::span<snap::rhi::Semaphore* const> signalSemaphores,
                                   CommandBufferWaitType waitType,
                                   snap::rhi::Fence* fence) {}
 

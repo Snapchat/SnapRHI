@@ -2,8 +2,11 @@
 #include "snap/rhi/backend/common/Utils.hpp"
 #include "snap/rhi/backend/vulkan/Device.h"
 #include "snap/rhi/backend/vulkan/Semaphore.h"
+#include "snap/rhi/backend/vulkan/Utils.hpp"
 
 #include "snap/rhi/common/Throw.h"
+
+#include <string>
 
 #if SNAP_RHI_OS_ANDROID()
 #include <unistd.h>
@@ -18,7 +21,9 @@ VkSemaphore createSemaphore(VkDevice vkDevice,
 
     VkResult result = vkCreateSemaphore(vkDevice, &createInfo, nullptr, &semaphore);
     if (result != VK_SUCCESS) {
-        snap::rhi::common::throwException("[ExternalSemaphore] Failed to create Vulkan Android Semaphore");
+        snap::rhi::common::throwException("[ExternalSemaphore] Failed to create Vulkan Android Semaphore (VkResult=" +
+                                          std::to_string(static_cast<int>(result)) + ", " +
+                                          snap::rhi::backend::vulkan::vkResultToString(result) + ")");
     }
 
     VkImportSemaphoreFdInfoKHR importInfo{};
@@ -29,7 +34,10 @@ VkSemaphore createSemaphore(VkDevice vkDevice,
 
     result = vkImportSemaphoreFdKHR(vkDevice, &importInfo);
     if (result != VK_SUCCESS) {
-        snap::rhi::common::throwException("[ExternalSemaphore] Failed to import FD into semaphore");
+        vkDestroySemaphore(vkDevice, semaphore, nullptr);
+        snap::rhi::common::throwException("[ExternalSemaphore] Failed to import FD into semaphore (VkResult=" +
+                                          std::to_string(static_cast<int>(result)) + ", " +
+                                          snap::rhi::backend::vulkan::vkResultToString(result) + ")");
     }
 
     return semaphore;

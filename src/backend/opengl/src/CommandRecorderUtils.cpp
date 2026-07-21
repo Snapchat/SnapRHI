@@ -181,6 +181,9 @@ GLenum convertToGLIndexType(const snap::rhi::IndexType indexType) {
         case snap::rhi::IndexType::UInt32:
             return GL_UNSIGNED_INT;
 
+        case snap::rhi::IndexType::UInt8:
+            return GL_UNSIGNED_BYTE;
+
         case snap::rhi::IndexType::None:
             return GL_NONE;
 
@@ -191,6 +194,9 @@ GLenum convertToGLIndexType(const snap::rhi::IndexType indexType) {
 
 uint32_t getGLIndexTypeByteSize(const GLenum indexType) {
     switch (indexType) {
+        case GL_UNSIGNED_BYTE:
+            return 1;
+
         case GL_UNSIGNED_SHORT:
             return 2;
 
@@ -310,14 +316,14 @@ void setupColorBlendState(const Profile& gl,
                           DeviceContext* dc) {
     const auto& features = gl.getFeatures();
     SNAP_RHI_VALIDATE(gl.getDevice()->getValidationLayer(),
-                      colorBlendState.colorAttachmentsCount < 2 ||
-                          (colorBlendState.colorAttachmentsCount > 1 && features.isMRTSupported),
+                      colorBlendState.colorAttachmentsBlendState.size() < 2 ||
+                          (colorBlendState.colorAttachmentsBlendState.size() > 1 && features.isMRTSupported),
                       snap::rhi::ReportLevel::Error,
                       snap::rhi::ValidationTag::CommandBufferOp,
                       "[setupColorBlendState] OpenGL ES 2.0 doesn't supported multiple attachments.");
 
     if (features.isDifferentBlendSettingsSupported) {
-        for (uint32_t i = 0; i < colorBlendState.colorAttachmentsCount; ++i) {
+        for (uint32_t i = 0; i < colorBlendState.colorAttachmentsBlendState.size(); ++i) {
             const auto& state = colorBlendState.colorAttachmentsBlendState[i];
 
             gl.colorMaski(i,
@@ -339,8 +345,8 @@ void setupColorBlendState(const Profile& gl,
                                   snap::rhi::backend::opengl::convertToGLBlendFactor(state.dstAlphaBlendFactor),
                                   dc);
         }
-    } else if (colorBlendState.colorAttachmentsCount > 0) {
-        for (uint32_t i = 1; i < colorBlendState.colorAttachmentsCount; ++i) {
+    } else if (colorBlendState.colorAttachmentsBlendState.size() > 0) {
+        for (uint32_t i = 1; i < colorBlendState.colorAttachmentsBlendState.size(); ++i) {
             SNAP_RHI_VALIDATE(gl.getDevice()->getValidationLayer(),
                               colorBlendState.colorAttachmentsBlendState[0] ==
                                   colorBlendState.colorAttachmentsBlendState[i],

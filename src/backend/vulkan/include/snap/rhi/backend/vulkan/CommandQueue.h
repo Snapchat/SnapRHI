@@ -1,8 +1,6 @@
 #pragma once
 
 #include "snap/rhi/CommandQueue.hpp"
-#include "snap/rhi/backend/vulkan/CommandPool.h"
-#include "snap/rhi/backend/vulkan/ResourcesInitInfo.h"
 #include "snap/rhi/backend/vulkan/vulkan.h"
 
 namespace snap::rhi::backend::vulkan {
@@ -19,25 +17,25 @@ public:
                  const uint32_t queueIndex);
     ~CommandQueue() override;
 
-    void submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphores,
+    void submitCommands(std::span<snap::rhi::Semaphore* const> waitSemaphores,
                         std::span<const snap::rhi::PipelineStageBits> waitDstStageMask,
-                        std::span<snap::rhi::CommandBuffer*> buffers,
-                        std::span<snap::rhi::Semaphore*> signalSemaphores,
+                        std::span<snap::rhi::CommandBuffer* const> buffers,
+                        std::span<snap::rhi::Semaphore* const> signalSemaphores,
                         snap::rhi::CommandBufferWaitType waitType,
                         snap::rhi::Fence* fence) override;
     void waitUntilScheduled() override;
     void waitIdle() override;
 
-    std::unique_ptr<VkCommandPool, std::function<void(VkCommandPool*)>> allocateCommandBuffer() {
-        return commandPool.allocate();
-    }
-
     VkQueue getQueue() const {
         return queue;
     }
 
+    [[nodiscard]] uint32_t getQueueFamilyIndex() const {
+        return queueFamilyIndex;
+    }
+
 private:
     VkQueue queue = VK_NULL_HANDLE;
-    CommandPool commandPool;
+    const uint32_t queueFamilyIndex;
 };
 } // namespace snap::rhi::backend::vulkan

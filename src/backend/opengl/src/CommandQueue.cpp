@@ -9,51 +9,70 @@
 #include "snap/rhi/backend/opengl/DeviceContext.hpp"
 #include "snap/rhi/backend/opengl/ErrorCheckGuard.hpp"
 #include "snap/rhi/backend/opengl/Fence.hpp"
+#include "snap/rhi/backend/opengl/OpenGL.h"
+#include "snap/rhi/backend/opengl/QueryPool.h"
 #include "snap/rhi/backend/opengl/Semaphore.hpp"
+#include "snap/rhi/backend/opengl/Utils.hpp"
+#include "snap/rhi/common/OS.h"
+#include "snap/rhi/common/Platform.h"
 #include "snap/rhi/common/Throw.h"
 
 namespace {
 void bindVAO(const snap::rhi::backend::opengl::Profile& gl, snap::rhi::backend::opengl::DeviceContext* dc) {
+    /**
+     * Bind the per-context VAO wherever draws require one. Desktop core GL requires a VAO for any
+     * draw. On GLES a real VAO is required only for indirect draws (ES 3.2 spec, sec. 10.5:
+     * glDrawArraysIndirect / glDrawElementsIndirect generate GL_INVALID_OPERATION when
+     * VERTEX_ARRAY_BINDING == 0), so the bind covers every GLES platform except two deliberate
+     * exclusions. iOS: binding a non-zero VAO outlaws client-side vertex arrays, and on
+     * AppleMetalGLRenderer (ES 3.0, no indirect draws) the VBO alternative page-faults when a draw
+     * recorded early in the deferred command buffer is replayed at the flush — iOS GL stays on the
+     * default object (0) with client arrays. WebAssembly: WebGL2 has no indirect draws and no
+     * MapBufferRange (isMapUnmapAvailable is false), so vertex buffers take the client/logical
+     * path — a non-zero VAO would outlaw that for no benefit. GLES 2.0 and GL 2.1 have no VAOs
+     * (getVAO() returns GL_NONE) and run on the default object (0).
+     *
+     * On GLES the bind additionally requires the runtime MapBufferRange probe to have passed
+     * (isMapUnmapAvailable): without map support, HostVisible vertex buffers fall back to
+     * client-side arrays, which a non-zero VAO outlaws — such configurations stay on the
+     * default object (0), the same rationale as the WebAssembly exclusion, applied at runtime.
+     * SNAP_RHI_OS_IOS() already spans the simulator (OS.h); the explicit simulator macro in the
+     * gate is for readability, matching the OpenGL.h guard style.
+     *
+     */
 #if !SNAP_RHI_GL_ES
-    /**
-     * Core OpenGL(Desktop) requires that we use a VAO so it knows what to do with our vertex inputs.
-     * If we fail to bind a VAO, OpenGL will most likely refuse to draw anything.
-     */
-    const GLuint vao = dc->getVAO();
-    gl.bindVertexArray(vao);
-    /**
-     *  TODO: We can try to create a large list of VAOs inside the DeviceContext,
-     *  for the key use a pair of RenderPipeline + VertextBuffers.
-     */
+    if (gl.getFeatures().isVAOSupported) {
+        gl.bindVertexArray(dc->getVAO());
+    }
+#elif !(SNAP_RHI_OS_IOS() || SNAP_RHI_OS_IOS_SIMULATOR() || SNAP_RHI_PLATFORM_WEBASSEMBLY())
+    if (gl.getFeatures().isVAOSupported && gl.getFeatures().isMapUnmapAvailable) {
+        gl.bindVertexArray(dc->getVAO());
+    }
+#else
+    (void)gl;
+    (void)dc;
 #endif
 }
 
 void unbindVAO(const snap::rhi::backend::opengl::Profile& gl, snap::rhi::backend::opengl::DeviceContext* dc) {
 #if !SNAP_RHI_GL_ES
-    gl.bindVertexArray(0);
+    if (gl.getFeatures().isVAOSupported) {
+        gl.bindVertexArray(0);
+    }
+#elif !(SNAP_RHI_OS_IOS() || SNAP_RHI_OS_IOS_SIMULATOR() || SNAP_RHI_PLATFORM_WEBASSEMBLY())
+    if (gl.getFeatures().isVAOSupported && gl.getFeatures().isMapUnmapAvailable) {
+        gl.bindVertexArray(0);
+    }
+#else
+    (void)gl;
+    (void)dc;
 #endif
 }
 
 std::shared_ptr<snap::rhi::Fence> buildFence(snap::rhi::Fence*& fence,
                                              snap::rhi::backend::opengl::Device* glDevice,
-                                             std::span<snap::rhi::CommandBuffer*> buffers) {
-    if (fence) {
-        return nullptr;
-    }
-
-    bool needFence = false;
-    for (auto* cmdBuffer : buffers) {
-        auto* glCmdBuffer =
-            snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::CommandBuffer>(cmdBuffer);
-        if (SNAP_RHI_ENABLE_SLOW_VALIDATIONS() ||
-            !static_cast<bool>(glCmdBuffer->getCreateInfo().commandBufferCreateFlags &
-                               snap::rhi::CommandBufferCreateFlags::UnretainedResources)) {
-            needFence = true;
-            break;
-        }
-    }
-
-    if (!needFence) {
+                                             bool trackSubmissions) {
+    if (fence || !trackSubmissions) {
         return nullptr;
     }
 
@@ -84,22 +103,20 @@ CommandQueue::~CommandQueue() {
                     "[snap::rhi::backend::opengl::CommandQueue] CommandQueue destroyed");
 }
 
-void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphores,
+void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore* const> waitSemaphores,
                                   std::span<const snap::rhi::PipelineStageBits> waitDstStageMask,
-                                  std::span<snap::rhi::CommandBuffer*> buffers,
-                                  std::span<snap::rhi::Semaphore*> signalSemaphores,
+                                  std::span<snap::rhi::CommandBuffer* const> buffers,
+                                  std::span<snap::rhi::Semaphore* const> signalSemaphores,
                                   CommandBufferWaitType waitType,
                                   snap::rhi::Fence* fence) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[CommandQueue::submitCommands]");
 
     const auto commandQueueErrorCheckOptions = glesDevice->getGLCommandQueueErrorCheckOptions();
-    auto onErrorCallback = []() {
-        // Do nothing
-    };
-    ErrorCheckGuard glErrorCheckGuard(glesDevice,
-                                      commandQueueErrorCheckOptions ==
-                                          GLCommandQueueErrorCheckOptions::EnableAllGLErrorChecks,
-                                      onErrorCallback);
+    auto onErrorCallback = []() {};
+    ErrorCheckGuard<> glErrorCheckGuard(glesDevice,
+                                        commandQueueErrorCheckOptions ==
+                                            GLCommandQueueErrorCheckOptions::EnableAllGLErrorChecks,
+                                        onErrorCallback);
 
     snap::rhi::DeviceContext* activeDeviceContext = device->getCurrentDeviceContext();
     assert(activeDeviceContext);
@@ -112,20 +129,20 @@ void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphore
     assert(dc);
     dc->validateContext();
 
-    /**
-     * Try to reclaim completed submissions to free up resources
-     */
     auto& submissionTracker = glesDevice->getSubmissionTracker();
-    submissionTracker.tryReclaim();
+    const bool trackSubmissions = snap::rhi::backend::common::requiresSubmissionTracking(buffers);
+    if (trackSubmissions) {
+        submissionTracker.tryReclaim();
+    }
 
     {
         SNAP_RHI_ON_SCOPE_EXIT {
-            for (auto* cmdBuffer : buffers) {
-                auto* commandBuffer = snap::rhi::backend::common::smart_cast<CommandBuffer>(cmdBuffer);
-                if (SNAP_RHI_ENABLE_SLOW_VALIDATIONS() ||
-                    !static_cast<bool>(commandBuffer->getCreateInfo().commandBufferCreateFlags &
-                                       snap::rhi::CommandBufferCreateFlags::UnretainedResources)) {
-                    submissionTracker.track(commandBuffer, fence);
+            if (trackSubmissions) {
+                for (auto* cmdBuffer : buffers) {
+                    auto* commandBuffer = snap::rhi::backend::common::smart_cast<CommandBuffer>(cmdBuffer);
+                    if (SNAP_RHI_ENABLE_SLOW_VALIDATIONS() || !commandBuffer->usesUnretainedResources()) {
+                        submissionTracker.track(commandBuffer, fence);
+                    }
                 }
             }
 
@@ -133,7 +150,7 @@ void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphore
         };
 
         auto [interopSignalFence, interopWaitSemaphores] = common::processTextureInterop(buffers, fence);
-        auto syncFenceRef = buildFence(fence, glesDevice, buffers);
+        auto syncFenceRef = buildFence(fence, glesDevice, trackSubmissions);
 
         auto processWaitSemaphores = [](const auto& semaphores) {
             for (const auto& textureInteropWaitSemaphore : semaphores) {
@@ -147,7 +164,6 @@ void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphore
 
         {
             SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[CommandQueue::submsitCommands][Execute all commands]");
-            std::lock_guard<std::mutex> lock(accessMutex);
 
             {
                 /**
@@ -299,6 +315,14 @@ void CommandQueue::replayCommands(snap::rhi::backend::opengl::CommandAllocator& 
                         computePerformer.pipelineBarrier(*cmd);
                     } break;
 
+                    case EncodingType::Blit: {
+                        // Blit-encoder barriers in this API are used by callers to express
+                        // Vulkan-style texture layout transitions around copies/uploads. OpenGL has
+                        // no image layouts and preserves command order for these transfer commands;
+                        // replaying them as glMemoryBarrier can corrupt following texture sampling
+                        // on older Mali drivers.
+                    } break;
+
                     default:
                         SNAP_RHI_REPORT(glesDevice->getValidationLayer(),
                                         snap::rhi::ReportLevel::Error,
@@ -377,6 +401,35 @@ void CommandQueue::replayCommands(snap::rhi::backend::opengl::CommandAllocator& 
 
                 const auto* cmd = commandIterator.nextCommand<snap::rhi::backend::opengl::DrawIndexedCmd>();
                 renderPerformer.drawIndexed(*cmd);
+            } break;
+
+            case snap::rhi::backend::opengl::Command::DrawIndirect: {
+                SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[CommandQueue][DrawIndirect]");
+
+                const auto* cmd = commandIterator.nextCommand<snap::rhi::backend::opengl::DrawIndirectCmd>();
+                renderPerformer.drawIndirect(*cmd);
+            } break;
+
+            case snap::rhi::backend::opengl::Command::DrawIndexedIndirect: {
+                SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[CommandQueue][DrawIndexedIndirect]");
+
+                const auto* cmd = commandIterator.nextCommand<snap::rhi::backend::opengl::DrawIndexedIndirectCmd>();
+                renderPerformer.drawIndexedIndirect(*cmd);
+            } break;
+
+            case snap::rhi::backend::opengl::Command::MultiDrawIndirect: {
+                SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[CommandQueue][MultiDrawIndirect]");
+
+                const auto* cmd = commandIterator.nextCommand<snap::rhi::backend::opengl::MultiDrawIndirectCmd>();
+                renderPerformer.multiDrawIndirect(*cmd);
+            } break;
+
+            case snap::rhi::backend::opengl::Command::MultiDrawIndexedIndirect: {
+                SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[CommandQueue][MultiDrawIndexedIndirect]");
+
+                const auto* cmd =
+                    commandIterator.nextCommand<snap::rhi::backend::opengl::MultiDrawIndexedIndirectCmd>();
+                renderPerformer.multiDrawIndexedIndirect(*cmd);
             } break;
 
             case snap::rhi::backend::opengl::Command::SetDepthBias: {
@@ -476,6 +529,23 @@ void CommandQueue::replayCommands(snap::rhi::backend::opengl::CommandAllocator& 
                 commandIterator.nextCommand<snap::rhi::backend::opengl::EndBlitPassCmd>();
 
                 activeEncodingType = EncodingType::None;
+            } break;
+
+            // Query commands
+            case snap::rhi::backend::opengl::Command::ResetQueryPool: {
+                SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[CommandQueue][ResetQueryPool]");
+
+                const snap::rhi::backend::opengl::ResetQueryPoolCmd* cmd =
+                    commandIterator.nextCommand<snap::rhi::backend::opengl::ResetQueryPoolCmd>();
+                cmd->queryPool->reset(cmd->firstQuery, cmd->queryCount);
+            } break;
+
+            case snap::rhi::backend::opengl::Command::WriteTimestamp: {
+                SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[CommandQueue][WriteTimestamp]");
+
+                const snap::rhi::backend::opengl::WriteTimestampCmd* cmd =
+                    commandIterator.nextCommand<snap::rhi::backend::opengl::WriteTimestampCmd>();
+                cmd->queryPool->writeTimestamp(cmd->query);
             } break;
 
             // Compute commands

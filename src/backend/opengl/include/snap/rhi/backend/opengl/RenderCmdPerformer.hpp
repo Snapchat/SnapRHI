@@ -43,6 +43,10 @@ public:
     void bindIndexBuffer(const snap::rhi::backend::opengl::SetIndexBufferCmd& cmd);
     void draw(const snap::rhi::backend::opengl::DrawCmd& cmd);
     void drawIndexed(const snap::rhi::backend::opengl::DrawIndexedCmd& cmd);
+    void drawIndirect(const snap::rhi::backend::opengl::DrawIndirectCmd& cmd);
+    void drawIndexedIndirect(const snap::rhi::backend::opengl::DrawIndexedIndirectCmd& cmd);
+    void multiDrawIndirect(const snap::rhi::backend::opengl::MultiDrawIndirectCmd& cmd);
+    void multiDrawIndexedIndirect(const snap::rhi::backend::opengl::MultiDrawIndexedIndirectCmd& cmd);
     void bindRenderPipeline(const snap::rhi::backend::opengl::SetRenderPipelineCmd& cmd);
     void endEncoding(const snap::rhi::backend::opengl::EndRenderPassCmd& cmd);
 
@@ -57,7 +61,7 @@ private:
     void attachRenderPipeline() const;
 
     void tryBindFBO();
-    void applyResources();
+    void applyResources(const uint32_t baseInstance);
 
     bool isDirty = false;
     snap::rhi::backend::opengl::RenderPipeline* activePipeline = nullptr;

@@ -7,6 +7,7 @@
 
 #include "Instance.hpp"
 
+#include "snap/rhi/common/OS.h"
 #include "snap/rhi/common/Throw.h"
 
 #if SNAP_RHI_GL41
@@ -492,8 +493,7 @@ void initTexFormatProperties(snap::rhi::backend::opengl::Features& features, con
             snap::rhi::backend::opengl::FormatGroup::RGBA_INTEGER,
             snap::rhi::backend::opengl::FormatDataType::UNSIGNED_INT_2_10_10_10_REV};
 
-        auto& formatInfo =
-            features.textureFormatOpInfo[static_cast<uint32_t>(snap::rhi::PixelFormat::R10G10B10A2Unorm)];
+        auto& formatInfo = features.textureFormatOpInfo[static_cast<uint32_t>(snap::rhi::PixelFormat::R10G10B10A2Uint)];
         formatInfo.features = snap::rhi::backend::opengl::FormatFeatures::AllNonStorage;
         formatInfo.formatFilteringType = snap::rhi::backend::opengl::FormatFilteringType::NearestOnly;
     }
@@ -505,8 +505,6 @@ void initTexFormatProperties(snap::rhi::backend::opengl::Features& features, con
             snap::rhi::backend::opengl::FormatDataType::UNSIGNED_INT_10F_11F_11F_REV};
 
         auto& formatInfo = features.textureFormatOpInfo[static_cast<uint32_t>(snap::rhi::PixelFormat::R11G11B10Float)];
-        formatInfo.features = snap::rhi::backend::opengl::FormatFeatures::Uploadable |
-                              snap::rhi::backend::opengl::FormatFeatures::Copyable;
         formatInfo.features = snap::rhi::backend::opengl::FormatFeatures::AllNonStorage;
     }
 
@@ -608,6 +606,10 @@ snap::rhi::backend::opengl::Features Instance::buildFeatures() {
     features.isTexture3DSupported = true;
     features.isTextureArraySupported = true;
     features.isInstancingSupported = true;
+    features.isIndirectDrawSupported = true; // glDrawArraysIndirect/glDrawElementsIndirect are core since GL 4.0
+    // base-instance in indirect args needs GL 4.2; GL41 spans 4.0-4.1, so gate on the extension.
+    features.isIndirectDrawBaseInstanceSupported =
+        snap::rhi::backend::opengl::isExtensionSupported(glExtensionsList, "GL_ARB_base_instance");
     features.isDepthCubemapSupported = true;
     features.isMultisampleSupported = true;
     features.isCustomTexturePackingSupported = true;
@@ -621,8 +623,26 @@ snap::rhi::backend::opengl::Features Instance::buildFeatures() {
     /**
      * supported when GL Version is 3.2 and greater
      * https://registry.khronos.org/OpenGL-Refpages/gl4/html/glQueryCounter.xhtml
+     *
+     * Exception: Apple's GL-on-Metal driver (the only GL41 target on macOS) advertises
+     * GL_ARB_timer_query but no-ops it. A raw CGL probe on "4.1 Metal - 90.5" (Apple M5 Max) lists
+     * GL_ARB_timer_query among its extensions, yet glQueryCounter(GL_TIMESTAMP) leaves
+     * GL_QUERY_RESULT_AVAILABLE == 0 and GL_QUERY_RESULT == 0, and the immediate
+     * glGetInteger64v(GL_TIMESTAMP) is also 0 — all with glGetError() == 0 (a silent no-op).
+     *
+     * Corroborated in the wild: https://forums.factorio.com/viewtopic.php?t=116299&start=80
+     * "found big performance problem with querying GL_TIMESTAMP on macOS. We use it to time how
+     * long did GPU take to process some operations, Apple's OpenGL never implemented it (it always
+     * return 0)."
+     *
+     * So report timer queries unsupported on macOS; createQueryPool() returns null and callers fall
+     * back gracefully.
      */
+#if SNAP_RHI_OS_MACOS()
+    features.isTimerQuerySupported = false;
+#else
     features.isTimerQuerySupported = true;
+#endif
 
     /**
      * https://www.khronos.org/registry/OpenGL-Refpages/gl4/html/glEnable.xhtml
@@ -897,6 +917,14 @@ void Instance::getQueryObjecti64v(GLuint id, GLenum pname, GLint64* params) {
 
 void Instance::getQueryObjectui64v(GLuint id, GLenum pname, GLuint64* params) {
     glGetQueryObjectui64v(id, pname, params);
+}
+
+void Instance::drawArraysIndirect(GLenum mode, const void* indirect) {
+    glDrawArraysIndirect(mode, indirect);
+}
+
+void Instance::drawElementsIndirect(GLenum mode, GLenum type, const void* indirect) {
+    glDrawElementsIndirect(mode, type, indirect);
 }
 
 } // namespace snap::rhi::backend::opengl41

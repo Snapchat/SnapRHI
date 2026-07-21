@@ -53,6 +53,14 @@ public:
         return buffer;
     }
 
+    uint64_t getCPUMemoryUsage() const {
+        return data ? info.size : 0;
+    }
+
+    uint64_t getGPUMemoryUsage() const {
+        return info.size;
+    }
+
 private:
     void tryAllocate(DeviceContext* dc);
     void tryAllocateWithData(DeviceContext* dc, const std::span<const std::byte>& rawData);

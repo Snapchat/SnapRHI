@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 namespace snap::rhi {
 class DescriptorSetLayout;
 class DescriptorPool;
@@ -10,12 +12,8 @@ class DescriptorPool;
  * Descriptor sets are allocated from a @ref snap::rhi::DescriptorPool and must be compatible with the provided
  * @ref snap::rhi::DescriptorSetLayout.
  *
- * @note Backend behavior
- * - **Vulkan**: allocates a native `VkDescriptorSet` from @ref descriptorPool using @ref descriptorSetLayout.
- *   Allocation can fail if the pool is exhausted; in that case, `Device::createDescriptorSet()` may return `nullptr`.
- * - **Metal**: sub-allocates an argument-buffer region from @ref descriptorPool. If allocation fails,
- *   `Device::createDescriptorSet()` returns `nullptr`.
- * - **OpenGL**: creates a lightweight object that stores bound resources; allocation typically does not fail.
+ * @note Allocation can fail if the pool is exhausted; in that case, `Device::createDescriptorSet()` returns
+ * `nullptr`. Always check the returned pointer before use.
  */
 struct DescriptorSetCreateInfo {
     /**
@@ -33,5 +31,11 @@ struct DescriptorSetCreateInfo {
      * The pool is expected to outlive any descriptor sets allocated from it.
      */
     DescriptorPool* descriptorPool = nullptr;
+
+    /**
+     * @brief Capacity of the layout's unbounded array binding for this set (see
+     * `snap::rhi::DescriptorCountUnbounded`); must be `0` when the layout has none.
+     */
+    uint32_t variableDescriptorCount = 0;
 };
 } // namespace snap::rhi

@@ -20,21 +20,9 @@ class Sampler;
  *
  * Descriptor sets are created from a @ref snap::rhi::DescriptorPool via `Device::createDescriptorSet()`.
  *
- * @warning Lifetime / resource retention
- * `DescriptorSet` does **not** guarantee retention of bound resources in the general case. Applications must ensure
- * that all resources referenced by a descriptor set remain alive while the set may be used by GPU work.
- *
- * Backends may optionally retain resources when DescriptorSet bind to command buffers (for example, Vulkan uses a
- * residency set to keep resources alive for the duration of GPU execution), but only for CommandBuffer that retain
- * refs.
- *
- * @note Backend behavior
- * - **Vulkan**: binding calls typically update the native `VkDescriptorSet` immediately via `vkUpdateDescriptorSets`.
- *   Textures may be tracked for expected image layout transitions which are applied when the set is bound to a command
- *   buffer.
- * - **Metal**: encodes resources into an argument buffer (either via `MTLArgumentEncoder` or direct GPU-address writes
- * on Tier-2 devices). Allocation uses the associated `DescriptorPool`.
- * - **OpenGL**: stores descriptor data and applies it when binding pipeline state (there is no native descriptor set).
+ * @warning A descriptor set does not retain resources merely because they were written into it. A retained command
+ * buffer snapshots strong references when the set is bound; an unretained command buffer requires the application to
+ * keep the set, its pool, and every bound resource alive until GPU execution completes.
  */
 class DescriptorSet : public snap::rhi::DeviceChild {
 public:
@@ -45,12 +33,15 @@ public:
      * @brief Resets the descriptor set to its initial (unbound) state.
      *
      * This clears all previously bound resources.
-     *
-     * @note Backend mapping
-     * - Vulkan implementations may free/recycle native descriptor set allocations depending on pool settings.
-     * - Metal/OpenGL implementations typically clear tracked bindings / argument buffer contents.
      */
     virtual void reset() = 0;
+
+    /**
+     * @brief Returns the immutable creation info used to allocate this descriptor set.
+     */
+    [[nodiscard]] const DescriptorSetCreateInfo& getCreateInfo() const {
+        return info;
+    }
 
     /**
      * @brief Binds a uniform buffer to the specified binding.
@@ -68,12 +59,16 @@ public:
      * @param buffer Buffer to bind.
      * @param offset Byte offset into @p buffer.
      * @param range Byte range of the bound region. Use `WholeSize` to indicate "until end of buffer" when supported.
+     * @param arrayElement Element within the descriptor binding array.
      *
      * @note Alignment
-     * `offset` must satisfy the backend's uniform buffer alignment requirements (e.g.
-     * `Capabilities::minUniformBufferOffsetAlignment`).
+     * `offset` must be a multiple of `Capabilities::minUniformBufferOffsetAlignment`.
      */
-    virtual void bindUniformBuffer(uint32_t binding, snap::rhi::Buffer* buffer, uint64_t offset, uint64_t range) = 0;
+    virtual void bindUniformBuffer(
+        uint32_t binding, snap::rhi::Buffer* buffer, uint64_t offset, uint64_t range, uint32_t arrayElement) = 0;
+    void bindUniformBuffer(uint32_t binding, snap::rhi::Buffer* buffer, uint64_t offset, uint64_t range) {
+        bindUniformBuffer(binding, buffer, offset, range, 0u);
+    }
 
     /**
      * @brief Binds a storage buffer to the specified binding.
@@ -91,37 +86,70 @@ public:
      * @param buffer Buffer to bind.
      * @param offset Byte offset into @p buffer.
      * @param range Byte range of the bound region. Use `WholeSize` to indicate "until end of buffer" when supported.
+     * @param arrayElement Element within the descriptor binding array.
      *
      * @note Alignment
-     * `offset` must satisfy the backend's storage buffer alignment requirements (e.g.
-     * `Capabilities::minShaderStorageBufferOffsetAlignment`).
+     * `offset` must be a multiple of `Capabilities::minShaderStorageBufferOffsetAlignment`.
      */
-    virtual void bindStorageBuffer(uint32_t binding, snap::rhi::Buffer* buffer, uint64_t offset, uint64_t range) = 0;
+    virtual void bindStorageBuffer(
+        uint32_t binding, snap::rhi::Buffer* buffer, uint64_t offset, uint64_t range, uint32_t arrayElement) = 0;
+    void bindStorageBuffer(uint32_t binding, snap::rhi::Buffer* buffer, uint64_t offset, uint64_t range) {
+        bindStorageBuffer(binding, buffer, offset, range, 0u);
+    }
 
     /**
      * @brief Binds a sampled texture to the specified binding.
      *
      * @param binding Binding number as defined by the descriptor set layout.
      * @param texture Texture to bind.
+     * @param layout Layout the texture must be in when sampled by the shader. Backends with a native layout concept
+     *               will transition the texture into this layout before the descriptor is read by GPU work that uses
+     *               this set. Backends without a native layout concept ignore this argument.
+     * @param arrayElement Element within the descriptor binding array.
      */
-    virtual void bindTexture(uint32_t binding, snap::rhi::Texture* texture) = 0;
+    virtual void bindTexture(uint32_t binding,
+                             snap::rhi::Texture* texture,
+                             snap::rhi::TextureLayout layout,
+                             uint32_t arrayElement) = 0;
+    void bindTexture(uint32_t binding, snap::rhi::Texture* texture, snap::rhi::TextureLayout layout) {
+        bindTexture(binding, texture, layout, 0u);
+    }
 
     /**
      * @brief Binds a storage texture (image) to the specified binding.
      *
      * @param binding Binding number as defined by the descriptor set layout.
      * @param texture Texture to bind.
-     * @param mipLevel Mip level to bind (backend-dependent).
+     * @param mipLevel Mip level to bind. Support for binding an individual mip level is backend-dependent; some
+     *                 backends bind the full texture and ignore this value. For portable behavior, bind mip level 0.
+     * @param layout Layout the texture must be in when accessed as a storage image. Backends with a native layout
+     *               concept will transition the texture into this layout before the descriptor is read by GPU work
+     *               that uses this set. Backends without a native layout concept ignore this argument.
+     * @param arrayElement Element within the descriptor binding array.
      */
-    virtual void bindStorageTexture(uint32_t binding, snap::rhi::Texture* texture, uint32_t mipLevel) = 0;
+    virtual void bindStorageTexture(uint32_t binding,
+                                    snap::rhi::Texture* texture,
+                                    uint32_t mipLevel,
+                                    snap::rhi::TextureLayout layout,
+                                    uint32_t arrayElement) = 0;
+    void bindStorageTexture(uint32_t binding,
+                            snap::rhi::Texture* texture,
+                            uint32_t mipLevel,
+                            snap::rhi::TextureLayout layout) {
+        bindStorageTexture(binding, texture, mipLevel, layout, 0u);
+    }
 
     /**
      * @brief Binds a sampler to the specified binding.
      *
      * @param binding Binding number as defined by the descriptor set layout.
      * @param sampler Sampler to bind.
+     * @param arrayElement Element within the descriptor binding array.
      */
-    virtual void bindSampler(uint32_t binding, snap::rhi::Sampler* sampler) = 0;
+    virtual void bindSampler(uint32_t binding, snap::rhi::Sampler* sampler, uint32_t arrayElement) = 0;
+    void bindSampler(uint32_t binding, snap::rhi::Sampler* sampler) {
+        bindSampler(binding, sampler, 0u);
+    }
 
     /**
      * @brief Updates the descriptor set from a list of generic descriptor writes.
@@ -129,13 +157,8 @@ public:
      * This is a convenience API that applies a batch of descriptor writes described by `snap::rhi::Descriptor`.
      *
      * @param descriptorWrites Descriptor write entries.
-     *
-     * @note Backend mapping
-     * - Vulkan maps this to `vkUpdateDescriptorSets`.
-     * - Metal updates the argument buffer.
-     * - OpenGL stores the bindings to be applied at draw/dispatch time.
      */
-    virtual void updateDescriptorSet(std::span<snap::rhi::Descriptor> descriptorWrites) = 0;
+    virtual void updateDescriptorSet(std::span<const snap::rhi::Descriptor> descriptorWrites) = 0;
 
     [[nodiscard]] uint64_t getCPUMemoryUsage() const override {
         return 0;

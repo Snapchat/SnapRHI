@@ -26,6 +26,21 @@ public:
 
     void resetQueryPool(snap::rhi::QueryPool* queryPool, uint32_t firstQuery, uint32_t queryCount) override;
 
+    void reset(const snap::rhi::CommandBufferCreateInfo& info) {
+        onReset(info);
+    }
+
+    void reset() override {
+        if (!validateIndividualReset()) {
+            return;
+        }
+        reset(getCreateInfo());
+    }
+
+    void release() noexcept {
+        onReset({});
+    }
+
     snap::rhi::RenderCommandEncoder* getRenderCommandEncoder() override;
     snap::rhi::BlitCommandEncoder* getBlitCommandEncoder() override;
     snap::rhi::ComputeCommandEncoder* getComputeCommandEncoder() override;

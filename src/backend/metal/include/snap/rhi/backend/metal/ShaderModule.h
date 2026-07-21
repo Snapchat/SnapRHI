@@ -12,6 +12,7 @@
 #include <Metal/Metal.h>
 
 #include <future>
+#include <mutex>
 
 namespace snap::rhi {
 class ShaderLibrary;
@@ -31,7 +32,10 @@ public:
 private:
     void sync() const;
 
-    mutable std::future<void> asyncFuture;
+    mutable std::once_flag syncFlag;
+    // shared_future keeps the failure state observable: a failed creation rethrows on every sync(), not just the
+    // first, because std::call_once retries after an exceptional execution.
+    mutable std::shared_future<void> asyncFuture;
     std::promise<void> asyncPromise;
 
     void setDebugLabel(std::string_view label) override;

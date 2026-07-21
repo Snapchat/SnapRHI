@@ -9,10 +9,9 @@
 #pragma once
 
 #include "snap/rhi/RenderCommandEncoder.hpp"
-#include "snap/rhi/backend/common/ValidationLayer.hpp"
 #include "snap/rhi/backend/metal/CommandEncoder.hpp"
 #include "snap/rhi/backend/metal/Context.h"
-#include "snap/rhi/backend/metal/RenderPipelineResourceState.h"
+#include "snap/rhi/backend/metal/DynamicOffsetsBinder.h"
 
 #include <Metal/Metal.h>
 #include <array>
@@ -23,7 +22,6 @@ class CommandBuffer;
 class Buffer;
 class Framebuffer;
 
-using RenderCommandEncoderBase = snap::rhi::backend::metal::CommandEncoder<snap::rhi::RenderCommandEncoder>;
 class RenderCommandEncoder final : public RenderCommandEncoderBase {
     struct IndexBufferInfo {
         Buffer* indexBuffer = nullptr;
@@ -66,15 +64,40 @@ public:
     void setViewport(const snap::rhi::Viewport& viewport) override;
     void bindRenderPipeline(snap::rhi::RenderPipeline* pipeline) override;
     void bindDescriptorSet(uint32_t binding,
+                           snap::rhi::PipelineLayout* pipelineLayout,
                            snap::rhi::DescriptorSet* descriptorSet,
                            std::span<const uint32_t> dynamicOffsets) override;
+    void bindDescriptorSets(uint32_t firstBinding,
+                            snap::rhi::PipelineLayout* pipelineLayout,
+                            std::span<snap::rhi::DescriptorSet* const> descriptorSets,
+                            std::span<const uint32_t> dynamicOffsets) override;
     void bindVertexBuffers(const uint32_t firstBinding,
-                           std::span<snap::rhi::Buffer*> buffers,
-                           std::span<uint32_t> offsets) override;
-    void bindVertexBuffer(const uint32_t binding, snap::rhi::Buffer* buffer, const uint32_t offset) override;
+                           snap::rhi::PipelineLayout* pipelineLayout,
+                           std::span<snap::rhi::Buffer* const> buffers,
+                           std::span<const uint32_t> offsets) override;
+    void bindVertexBuffer(const uint32_t binding,
+                          snap::rhi::PipelineLayout* pipelineLayout,
+                          snap::rhi::Buffer* buffer,
+                          const uint32_t offset) override;
     void bindIndexBuffer(snap::rhi::Buffer* indexBuffer, const uint32_t offset, const IndexType indexType) override;
-    void draw(const uint32_t vertexCount, const uint32_t firstVertex, const uint32_t instanceCount) override;
-    void drawIndexed(const uint32_t indexCount, const uint32_t firstIndex, const uint32_t instanceCount) override;
+    void draw(const uint32_t vertexCount,
+              const uint32_t firstVertex,
+              const uint32_t instanceCount,
+              const uint32_t baseInstance) override;
+    void drawIndexed(const uint32_t indexCount,
+                     const uint32_t firstIndex,
+                     const uint32_t instanceCount,
+                     const uint32_t baseInstance) override;
+    void drawIndirect(snap::rhi::Buffer* argsBuffer, uint64_t offset) override;
+    void drawIndexedIndirect(snap::rhi::Buffer* argsBuffer, uint64_t offset) override;
+    void multiDrawIndirect(snap::rhi::Buffer* argsBuffer,
+                           uint64_t offset,
+                           uint32_t drawCount,
+                           uint32_t stride) override;
+    void multiDrawIndexedIndirect(snap::rhi::Buffer* argsBuffer,
+                                  uint64_t offset,
+                                  uint32_t drawCount,
+                                  uint32_t stride) override;
     void setDepthBias(float depthBiasConstantFactor, float depthBiasSlopeFactor, float depthBiasClamp) override;
     void setStencilReference(const StencilFace face, const uint32_t reference) override;
     void setBlendConstants(const float r, const float g, const float b, const float a) override;
@@ -82,9 +105,9 @@ public:
     void pipelineBarrier(snap::rhi::PipelineStageBits srcStageMask,
                          snap::rhi::PipelineStageBits dstStageMask,
                          snap::rhi::DependencyFlags dependencyFlags,
-                         std::span<snap::rhi::MemoryBarrierInfo> memoryBarriers,
-                         std::span<snap::rhi::BufferMemoryBarrierInfo> bufferMemoryBarriers,
-                         std::span<snap::rhi::TextureMemoryBarrierInfo> textureMemoryBarriers) override;
+                         std::span<const snap::rhi::MemoryBarrierInfo> memoryBarriers,
+                         std::span<const snap::rhi::BufferMemoryBarrierInfo> bufferMemoryBarriers,
+                         std::span<const snap::rhi::TextureMemoryBarrierInfo> textureMemoryBarriers) override;
     void endEncoding() override;
 
 private:
@@ -94,6 +117,7 @@ private:
 
     RenderPipelineInfo renderPipelineInfo{};
     IndexBufferInfo indexBufferInfo{};
-    RenderPipelineResourceState pipelineState;
+
+    DynamicOffsetsBinder dynamicOffsetsBinder{};
 };
 } // namespace snap::rhi::backend::metal

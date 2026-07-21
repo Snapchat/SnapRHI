@@ -408,15 +408,22 @@ bool TriangleRenderer::ensurePipelineForFormat(snap::rhi::PixelFormat colorForma
     if (useRenderPass) {
         // Create render pass describing the attachment operations
         snap::rhi::RenderPassCreateInfo renderPassCreateInfo{};
-        renderPassCreateInfo.attachmentCount = 1;
+        renderPassCreateInfo.attachments.resize(1);
         renderPassCreateInfo.attachments[0].format = colorFormat;
         renderPassCreateInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
         renderPassCreateInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
         renderPassCreateInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
+        // The render pass performs the in-pass layout transitions. The window leaves the swapchain
+        // image in ColorAttachmentOptimal before rendering and transitions it to the presentation
+        // layout afterwards, so the pass both starts and ends in ColorAttachmentOptimal. Backends
+        // without a native layout concept (Metal, OpenGL) ignore these fields.
+        renderPassCreateInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
+        renderPassCreateInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
 
-        renderPassCreateInfo.subpassCount = 1;
-        renderPassCreateInfo.subpasses[0].colorAttachmentCount = 1;
+        renderPassCreateInfo.subpasses.resize(1);
+        renderPassCreateInfo.subpasses[0].colorAttachments.resize(1);
         renderPassCreateInfo.subpasses[0].colorAttachments[0].attachment = 0;
+        renderPassCreateInfo.subpasses[0].colorAttachments[0].layout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
 
         cachedRenderPass_ = device_->createRenderPass(renderPassCreateInfo);
         if (!cachedRenderPass_) {
@@ -449,7 +456,7 @@ bool TriangleRenderer::ensurePipelineForFormat(snap::rhi::PixelFormat colorForma
 
     // --- Color blend state ---
     // Controls how fragment outputs are blended with existing framebuffer contents
-    pipelineCreateInfo.colorBlendState.colorAttachmentsCount = 1;
+    pipelineCreateInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
     pipelineCreateInfo.colorBlendState.colorAttachmentsBlendState[0].blendEnable = false;
     pipelineCreateInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask = snap::rhi::ColorMask::All;
 
@@ -457,13 +464,13 @@ bool TriangleRenderer::ensurePipelineForFormat(snap::rhi::PixelFormat colorForma
     // Describes how vertex data is organized in buffers
 
     // One vertex buffer binding at slot 0
-    pipelineCreateInfo.vertexInputState.bindingsCount = 1;
+    pipelineCreateInfo.vertexInputState.bindingDescription.resize(1);
     pipelineCreateInfo.vertexInputState.bindingDescription[0].binding = kVertexBufferBinding;
     pipelineCreateInfo.vertexInputState.bindingDescription[0].inputRate = snap::rhi::VertexInputRate::PerVertex;
     pipelineCreateInfo.vertexInputState.bindingDescription[0].stride = sizeof(Vertex);
 
     // Two vertex attributes: position (vec2) and color (vec4)
-    pipelineCreateInfo.vertexInputState.attributesCount = 2;
+    pipelineCreateInfo.vertexInputState.attributeDescription.resize(2);
 
     // Attribute 0: position (vec2 at offset 0)
     pipelineCreateInfo.vertexInputState.attributeDescription[0].location = 0;
@@ -484,12 +491,9 @@ bool TriangleRenderer::ensurePipelineForFormat(snap::rhi::PixelFormat colorForma
     } else {
         // Dynamic rendering path - specify attachment formats directly
         pipelineCreateInfo.renderPass = nullptr;
-        pipelineCreateInfo.attachmentFormatsCreateInfo.colorAttachmentFormats.resize(1);
-        pipelineCreateInfo.attachmentFormatsCreateInfo.colorAttachmentFormats[0] = colorFormat;
+        pipelineCreateInfo.pipelineRenderingCreateInfo.colorAttachmentFormats.resize(1);
+        pipelineCreateInfo.pipelineRenderingCreateInfo.colorAttachmentFormats[0] = colorFormat;
     }
-
-    // Metal-specific: provide empty info to enable Metal backend path
-    pipelineCreateInfo.mtlRenderPipelineInfo.emplace(snap::rhi::metal::RenderPipelineInfo{});
 
     // OpenGL-specific: provide resource name mappings
     pipelineCreateInfo.glRenderPipelineInfo = buildOpenGLPipelineInfo();
@@ -523,6 +527,10 @@ void TriangleRenderer::renderWithDynamicRendering(snap::rhi::RenderCommandEncode
     colorAttachment.attachment.layer = 0;
     colorAttachment.loadOp = snap::rhi::AttachmentLoadOp::Clear;
     colorAttachment.storeOp = snap::rhi::AttachmentStoreOp::Store;
+    // Dynamic rendering does not transition layouts implicitly: the caller must have the attachment in
+    // this layout already. The window transitions the swapchain image into ColorAttachmentOptimal
+    // before this records. Backends without a native layout concept (Metal, OpenGL) ignore this field.
+    colorAttachment.layout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
     colorAttachment.clearValue.color.float32 = kClearColor;
 
     // --- Begin encoding ---
@@ -537,13 +545,13 @@ void TriangleRenderer::renderWithDynamicRendering(snap::rhi::RenderCommandEncode
     encoder->bindRenderPipeline(renderPipeline_.get());
 
     // --- Bind vertex buffer ---
-    encoder->bindVertexBuffer(kVertexBufferBinding, vertexBuffer_.get(), 0);
+    encoder->bindVertexBuffer(kVertexBufferBinding, pipelineLayout_.get(), vertexBuffer_.get(), 0);
 
     // --- Bind descriptor set containing uniform buffer ---
-    encoder->bindDescriptorSet(kDescriptorSetIndex, descriptorSet, {});
+    encoder->bindDescriptorSet(kDescriptorSetIndex, pipelineLayout_.get(), descriptorSet, {});
 
     // --- Issue draw call ---
-    encoder->draw(kTriangleVertexCount, 0, 1);
+    encoder->draw(kTriangleVertexCount, 0, 1, 0);
 
     // --- End encoding ---
     encoder->endEncoding();
@@ -593,13 +601,13 @@ void TriangleRenderer::renderWithRenderPass(snap::rhi::RenderCommandEncoder* enc
     encoder->bindRenderPipeline(renderPipeline_.get());
 
     // --- Bind vertex buffer ---
-    encoder->bindVertexBuffer(kVertexBufferBinding, vertexBuffer_.get(), 0);
+    encoder->bindVertexBuffer(kVertexBufferBinding, pipelineLayout_.get(), vertexBuffer_.get(), 0);
 
     // --- Bind descriptor set containing uniform buffer ---
-    encoder->bindDescriptorSet(kDescriptorSetIndex, descriptorSet, {});
+    encoder->bindDescriptorSet(kDescriptorSetIndex, pipelineLayout_.get(), descriptorSet, {});
 
     // --- Issue draw call ---
-    encoder->draw(kTriangleVertexCount, 0, 1);
+    encoder->draw(kTriangleVertexCount, 0, 1, 0);
 
     // --- End encoding ---
     encoder->endEncoding();

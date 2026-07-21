@@ -12,9 +12,10 @@ VkSpecializationInfo buildSpecializationInfo(const snap::rhi::ShaderModuleCreate
                                              std::vector<VkSpecializationMapEntry>& entries,
                                              std::vector<uint8_t>& data) {
     const auto& specializationInfo = shaderModuleCreateInfo.specializationInfo;
-    data.insert(data.end(),
-                static_cast<const uint8_t*>(specializationInfo.pData),
-                static_cast<const uint8_t*>(specializationInfo.pData) + specializationInfo.dataSize);
+    if (specializationInfo.dataSize != 0) {
+        const auto* source = static_cast<const uint8_t*>(specializationInfo.pData);
+        data.assign(source, source + specializationInfo.dataSize);
+    }
 
     entries.resize(specializationInfo.mapEntryCount);
     for (size_t i = 0; i < specializationInfo.mapEntryCount; ++i) {
@@ -25,49 +26,39 @@ VkSpecializationInfo buildSpecializationInfo(const snap::rhi::ShaderModuleCreate
     }
 
     return VkSpecializationInfo{.mapEntryCount = static_cast<uint32_t>(entries.size()),
-                                .pMapEntries = entries.data(),
+                                .pMapEntries = entries.empty() ? nullptr : entries.data(),
                                 .dataSize = data.size(),
-                                .pData = data.data()};
+                                .pData = data.empty() ? nullptr : data.data()};
 }
 } // unnamed namespace
 
 namespace snap::rhi::backend::vulkan {
 ShaderModule::ShaderModule(Device* vkDevice, const snap::rhi::ShaderModuleCreateInfo& info)
-    : snap::rhi::ShaderModule(vkDevice, info),
-      specializationInfo(buildSpecializationInfo(info, entries, data)),
-      entryName(info.name),
-      resourceResidencySet(vkDevice,
-                           snap::rhi::backend::common::ResourceResidencySet::RetentionMode::RetainReferences) {
+    : snap::rhi::ShaderModule(vkDevice, info) {
+    const auto& storedInfo = getCreateInfo();
+    specializationInfo = buildSpecializationInfo(storedInfo, entries, data);
+    entryName = storedInfo.name;
+
     auto shaderLibrary =
-        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::ShaderLibrary>(info.shaderLibrary);
-    resourceResidencySet.track(shaderLibrary);
+        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::ShaderLibrary>(storedInfo.shaderLibrary);
 
-    shaderStage = VkPipelineShaderStageCreateInfo{
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-        .pNext = nullptr,
-        /**
-         * https://registry.khronos.org/vulkan/specs/latest/man/html/VkPipelineShaderStageCreateFlagBits.html
-         * **/
-        .flags = 0,
-        .stage = getShaderStageFlags(info.shaderStage),
-        .module = shaderLibrary->getShaderModule(),
-        .pName = entryName.data(),
-        .pSpecializationInfo = &specializationInfo,
-    };
+    shaderStage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shaderStage.pNext = nullptr;
 
-    if (const auto* reflection = getEntryPointReflection(); reflection) {
-        shaderReflection = snap::rhi::reflection::ShaderModuleInfo{.vertexAttributes = reflection->vertexAttributes};
-    }
-}
+    /**
+     * https://registry.khronos.org/vulkan/specs/latest/man/html/VkPipelineShaderStageCreateFlagBits.html
+     * **/
+    shaderStage.flags = 0;
 
-const EntryPointReflection* ShaderModule::getEntryPointReflection() const {
-    auto shaderLibrary =
-        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::ShaderLibrary>(info.shaderLibrary);
+    shaderStage.stage = getShaderStageFlags(storedInfo.shaderStage);
+    shaderStage.module = shaderLibrary->getShaderModule();
+    shaderStage.pName = entryName.data();
+    shaderStage.pSpecializationInfo = &specializationInfo;
+
     const auto& entryPointReflections = shaderLibrary->getEntryPointReflections();
     auto itr = std::ranges::find(
         entryPointReflections, entryName, [](const auto& entry) { return entry.entryPointInfo.name; });
 
-    auto* vkDevice = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Device>(device);
     const auto& validationLayer = vkDevice->getValidationLayer();
     SNAP_RHI_VALIDATE(validationLayer,
                       itr != entryPointReflections.end(),
@@ -76,6 +67,10 @@ const EntryPointReflection* ShaderModule::getEntryPointReflection() const {
                       "[Vulkan::ShaderModule] Failed to find entry point reflection for entry point: " +
                           std::string(entryName));
 
-    return &(*itr);
+    if (itr != entryPointReflections.end()) {
+        entryPointReflection = *itr;
+        shaderReflection =
+            snap::rhi::reflection::ShaderModuleInfo{.vertexAttributes = entryPointReflection->vertexAttributes};
+    }
 }
 } // namespace snap::rhi::backend::vulkan

@@ -173,10 +173,21 @@ enum class PixelFormat : uint32_t {
      */
     R8G8B8A8Srgb,
 
-    /** @brief Packed 10-bit RGB + 2-bit alpha, UNORM. */
+    /**
+     * @brief Packed 10-bit RGB + 2-bit alpha, UNORM.
+     *
+     * 32-bit packed unsigned normalized format with a 2-bit A component in bits 30..31,
+     * a 10-bit B component in bits 20..29, a 10-bit G component in bits 10..19, and a
+     * 10-bit R component in bits 0..9 — i.e. R is in the low bits.
+     */
     R10G10B10A2Unorm,
 
-    /** @brief Packed 10-bit RGB + 2-bit alpha, UINT. */
+    /**
+     * @brief Packed 10-bit RGB + 2-bit alpha, UINT.
+     *
+     * Same bit layout as R10G10B10A2Unorm but with unsigned integer components instead
+     * of normalized.
+     */
     R10G10B10A2Uint,
 
     /** @brief Packed floating-point format: 11-bit R, 11-bit G, 10-bit B. */
@@ -239,6 +250,58 @@ enum class PixelFormat : uint32_t {
     ASTC_4x4_Unorm,
     /** @brief ASTC 4x4 block-compressed format, sRGB. */
     ASTC_4x4_sRGB,
+    /** @brief ASTC 5x4 block-compressed format, UNORM. */
+    ASTC_5x4_Unorm,
+    /** @brief ASTC 5x4 block-compressed format, sRGB. */
+    ASTC_5x4_sRGB,
+    /** @brief ASTC 5x5 block-compressed format, UNORM. */
+    ASTC_5x5_Unorm,
+    /** @brief ASTC 5x5 block-compressed format, sRGB. */
+    ASTC_5x5_sRGB,
+    /** @brief ASTC 6x5 block-compressed format, UNORM. */
+    ASTC_6x5_Unorm,
+    /** @brief ASTC 6x5 block-compressed format, sRGB. */
+    ASTC_6x5_sRGB,
+    /** @brief ASTC 6x6 block-compressed format, UNORM. */
+    ASTC_6x6_Unorm,
+    /** @brief ASTC 6x6 block-compressed format, sRGB. */
+    ASTC_6x6_sRGB,
+    /** @brief ASTC 8x5 block-compressed format, UNORM. */
+    ASTC_8x5_Unorm,
+    /** @brief ASTC 8x5 block-compressed format, sRGB. */
+    ASTC_8x5_sRGB,
+    /** @brief ASTC 8x6 block-compressed format, UNORM. */
+    ASTC_8x6_Unorm,
+    /** @brief ASTC 8x6 block-compressed format, sRGB. */
+    ASTC_8x6_sRGB,
+    /** @brief ASTC 8x8 block-compressed format, UNORM. */
+    ASTC_8x8_Unorm,
+    /** @brief ASTC 8x8 block-compressed format, sRGB. */
+    ASTC_8x8_sRGB,
+    /** @brief ASTC 10x5 block-compressed format, UNORM. */
+    ASTC_10x5_Unorm,
+    /** @brief ASTC 10x5 block-compressed format, sRGB. */
+    ASTC_10x5_sRGB,
+    /** @brief ASTC 10x6 block-compressed format, UNORM. */
+    ASTC_10x6_Unorm,
+    /** @brief ASTC 10x6 block-compressed format, sRGB. */
+    ASTC_10x6_sRGB,
+    /** @brief ASTC 10x8 block-compressed format, UNORM. */
+    ASTC_10x8_Unorm,
+    /** @brief ASTC 10x8 block-compressed format, sRGB. */
+    ASTC_10x8_sRGB,
+    /** @brief ASTC 10x10 block-compressed format, UNORM. */
+    ASTC_10x10_Unorm,
+    /** @brief ASTC 10x10 block-compressed format, sRGB. */
+    ASTC_10x10_sRGB,
+    /** @brief ASTC 12x10 block-compressed format, UNORM. */
+    ASTC_12x10_Unorm,
+    /** @brief ASTC 12x10 block-compressed format, sRGB. */
+    ASTC_12x10_sRGB,
+    /** @brief ASTC 12x12 block-compressed format, UNORM. */
+    ASTC_12x12_Unorm,
+    /** @brief ASTC 12x12 block-compressed format, sRGB. */
+    ASTC_12x12_sRGB,
     ///@}
 
     /**

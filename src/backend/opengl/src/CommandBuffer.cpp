@@ -1,6 +1,7 @@
 #include "snap/rhi/backend/opengl/CommandBuffer.hpp"
 #include "snap/rhi/backend/common/Utils.hpp"
 #include "snap/rhi/backend/opengl/Device.hpp"
+#include "snap/rhi/backend/opengl/QueryPool.h"
 
 namespace snap::rhi::backend::opengl {
 CommandBuffer::CommandBuffer(snap::rhi::backend::opengl::Device* device, const snap::rhi::CommandBufferCreateInfo& info)
@@ -10,7 +11,12 @@ CommandBuffer::CommandBuffer(snap::rhi::backend::opengl::Device* device, const s
       computeCommandEncoder(device, this) {}
 
 void CommandBuffer::resetQueryPool(snap::rhi::QueryPool* queryPool, uint32_t firstQuery, uint32_t queryCount) {
-    // TODO: Implement
+    auto* glQueryPool = snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::QueryPool>(queryPool);
+    ResetQueryPoolCmd* cmd = commandAllocator.allocateCommand<ResetQueryPoolCmd>();
+    cmd->queryPool = glQueryPool;
+    cmd->firstQuery = firstQuery;
+    cmd->queryCount = queryCount;
+    getResourceResidencySet().track(glQueryPool);
 }
 
 snap::rhi::RenderCommandEncoder* CommandBuffer::getRenderCommandEncoder() {

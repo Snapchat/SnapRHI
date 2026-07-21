@@ -13,13 +13,15 @@
 #include <numeric>
 #include <vector>
 
-#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() || SNAP_RHI_OS_ANDROID()
+#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() ||                  \
+    SNAP_RHI_OS_ANDROID()
 
 TEST_CASE("Buffer — Creation and lifecycle", "[api][buffer]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             SECTION("Create host-visible buffer") {
@@ -72,7 +74,7 @@ TEST_CASE("Buffer — Creation and lifecycle", "[api][buffer]") {
             SECTION("Create transfer src/dst buffer") {
                 snap::rhi::BufferCreateInfo bufInfo{};
                 bufInfo.bufferUsage = snap::rhi::BufferUsage::TransferSrc | snap::rhi::BufferUsage::TransferDst |
-                                     snap::rhi::BufferUsage::CopySrc | snap::rhi::BufferUsage::CopyDst;
+                                      snap::rhi::BufferUsage::CopySrc | snap::rhi::BufferUsage::CopyDst;
                 bufInfo.memoryProperties =
                     snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
                 bufInfo.size = 512;
@@ -100,7 +102,8 @@ TEST_CASE("Buffer — Map / Unmap / Read-back", "[api][buffer]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             SECTION("Write and read back data") {
@@ -109,8 +112,8 @@ TEST_CASE("Buffer — Map / Unmap / Read-back", "[api][buffer]") {
                 std::iota(testData.begin(), testData.end(), 0);
 
                 snap::rhi::BufferCreateInfo bufInfo{};
-                bufInfo.bufferUsage = snap::rhi::BufferUsage::VertexBuffer |
-                                     snap::rhi::BufferUsage::CopySrc | snap::rhi::BufferUsage::CopyDst;
+                bufInfo.bufferUsage = snap::rhi::BufferUsage::VertexBuffer | snap::rhi::BufferUsage::CopySrc |
+                                      snap::rhi::BufferUsage::CopyDst;
                 bufInfo.memoryProperties =
                     snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
                 bufInfo.size = kBufferSize;
@@ -173,7 +176,7 @@ TEST_CASE("Buffer — Map / Unmap / Read-back", "[api][buffer]") {
                     uint8_t pattern;
                 };
                 const Region regions[] = {
-                    {64,  64,  0xAA},
+                    {64, 64, 0xAA},
                     {256, 128, 0xBB},
                     {512, 256, 0xCC},
                 };
@@ -201,9 +204,9 @@ TEST_CASE("Buffer — Map / Unmap / Read-back", "[api][buffer]") {
                             }
                         }
                         if (mapped[i] != expected) {
-                            FAIL("Buffer mismatch at byte " << i
-                                 << ": expected 0x" << std::hex << static_cast<int>(expected)
-                                 << " got 0x" << static_cast<int>(mapped[i]) << std::dec);
+                            FAIL("Buffer mismatch at byte " << i << ": expected 0x" << std::hex
+                                                            << static_cast<int>(expected) << " got 0x"
+                                                            << static_cast<int>(mapped[i]) << std::dec);
                         }
                     }
                     buffer->unmap();

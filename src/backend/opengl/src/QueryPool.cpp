@@ -23,20 +23,53 @@ QueryPool::QueryPool(snap::rhi::backend::opengl::Device* device, const snap::rhi
       validationLayer(device->getValidationLayer()),
       gl(device->getOpenGL()),
       queryPool(std::vector<uint32_t>(info.queryCount)),
-      queryDisjoint(std::vector<bool>(info.queryCount)) {
+      queryDisjoint(std::vector<bool>(info.queryCount, false)),
+      queryWritten(std::vector<bool>(info.queryCount, false)) {
+    SNAP_RHI_VALIDATE(validationLayer,
+                      gl.getFeatures().isTimerQuerySupported,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::QueryPoolOp,
+                      "GL Driver must support TimerQuery");
     gl.genQueries(info.queryCount, queryPool.data());
 }
 
 QueryPool::~QueryPool() {
+    SNAP_RHI_VALIDATE(validationLayer,
+                      gl.getFeatures().isTimerQuerySupported,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::QueryPoolOp,
+                      "GL Driver must support TimerQuery");
     gl.deleteQueries(queryPool.size(), queryPool.data());
 }
 
 void QueryPool::writeTimestamp(uint32_t query) {
+    SNAP_RHI_VALIDATE(validationLayer,
+                      gl.getFeatures().isTimerQuerySupported,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::QueryPoolOp,
+                      "GL Driver must support TimerQuery");
+    if (query >= queryPool.size()) {
+        SNAP_RHI_VALIDATE(validationLayer,
+                          false,
+                          snap::rhi::ReportLevel::Error,
+                          snap::rhi::ValidationTag::QueryPoolOp,
+                          "[QueryPool::writeTimestamp] query index out of bounds");
+        return;
+    }
     const GLuint queryNative = queryPool[query];
     gl.queryCounter(queryNative, GL_TIMESTAMP);
+    queryWritten[query] = true;
 }
 
 void QueryPool::checkDisjoint() {
+    SNAP_RHI_VALIDATE(validationLayer,
+                      gl.getFeatures().isTimerQuerySupported,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::QueryPoolOp,
+                      "GL Driver must support TimerQuery");
+    if (!gl.getFeatures().isDisjointQuerySupported) {
+        return;
+    }
     GLint disjointError = 0;
     gl.getIntegerv(GL_GPU_DISJOINT, &disjointError);
     if (disjointError) {
@@ -47,9 +80,22 @@ void QueryPool::checkDisjoint() {
 }
 
 void QueryPool::reset(uint32_t firstQuery, uint32_t queryCount) {
+    SNAP_RHI_VALIDATE(validationLayer,
+                      gl.getFeatures().isTimerQuerySupported,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::QueryPoolOp,
+                      "GL Driver must support TimerQuery");
+    if (firstQuery + queryCount > queryPool.size()) {
+        SNAP_RHI_VALIDATE(validationLayer,
+                          false,
+                          snap::rhi::ReportLevel::Error,
+                          snap::rhi::ValidationTag::QueryPoolOp,
+                          "[QueryPool::reset] query range out of bounds");
+        return;
+    }
     for (size_t i = 0; i < queryCount; ++i) {
         queryDisjoint[firstQuery + i] = false;
-        queryPool[firstQuery + i] = Invalid;
+        queryWritten[firstQuery + i] = false;
     }
     // we don't touch the actual queries themselves.
     // glBeginQuery and glQueryCounter will do it implicitly.
@@ -61,15 +107,28 @@ void QueryPool::reset(uint32_t firstQuery, uint32_t queryCount) {
 QueryPool::Result QueryPool::getResults(uint32_t firstQuery,
                                         uint32_t queryCount,
                                         std::span<std::chrono::nanoseconds> queries) {
+    SNAP_RHI_VALIDATE(validationLayer,
+                      gl.getFeatures().isTimerQuerySupported,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::QueryPoolOp,
+                      "GL Driver must support TimerQuery");
     validateSpan(
         validationLayer, queries, queryCount, "[QueryPool::getResultsAndAvailabilities] queries is the wrong size");
+    if (queryCount > queries.size() || firstQuery + queryCount > queryPool.size()) {
+        SNAP_RHI_VALIDATE(validationLayer,
+                          false,
+                          snap::rhi::ReportLevel::Error,
+                          snap::rhi::ValidationTag::QueryPoolOp,
+                          "[QueryPool::getResults] out-of-bounds query range or undersized results span");
+        return Result::Error;
+    }
     checkDisjoint();
     const bool anyDisjoint = getAnyDisjoint(firstQuery, queryCount);
     if (anyDisjoint) {
         return Result::Disjoint;
     }
-    const bool anyError = getAnyInternalError(firstQuery, queryCount);
-    if (anyError) {
+    const bool anyUnwritten = getAnyUnwrittenError(firstQuery, queryCount);
+    if (anyUnwritten) {
         return Result::Error;
     }
     for (size_t i = 0; i < queryCount; ++i) {
@@ -79,7 +138,8 @@ QueryPool::Result QueryPool::getResults(uint32_t firstQuery,
         gl.getQueryObjectui64v(query, GL_QUERY_RESULT, &timestamp);
         queries[i] = std::chrono::nanoseconds(timestamp);
     }
-    reset(firstQuery, queryCount);
+    // No reset here: queries are reset only via CommandBuffer::resetQueryPool. Resetting on read would
+    // clear queryWritten and break polling (a later poll would see unwritten queries and report Error).
     return Result::Available;
 }
 
@@ -87,19 +147,33 @@ QueryPool::Result QueryPool::getResultsAndAvailabilities(uint32_t firstQuery,
                                                          uint32_t queryCount,
                                                          std::span<std::chrono::nanoseconds> queries,
                                                          std::span<bool> availabilities) {
+    SNAP_RHI_VALIDATE(validationLayer,
+                      gl.getFeatures().isTimerQuerySupported,
+                      snap::rhi::ReportLevel::Error,
+                      snap::rhi::ValidationTag::QueryPoolOp,
+                      "GL Driver must support TimerQuery");
     validateSpan(
         validationLayer, queries, queryCount, "[QueryPool::getResultsAndAvailabilities] queries is the wrong size");
     validateSpan(validationLayer,
                  availabilities,
                  queryCount,
                  "[QueryPool::getResultsAndAvailabilities] availabilities is the wrong size");
+    if (queryCount > queries.size() || queryCount > availabilities.size() ||
+        firstQuery + queryCount > queryPool.size()) {
+        SNAP_RHI_VALIDATE(validationLayer,
+                          false,
+                          snap::rhi::ReportLevel::Error,
+                          snap::rhi::ValidationTag::QueryPoolOp,
+                          "[QueryPool::getResultsAndAvailabilities] out-of-bounds query range or undersized span");
+        return Result::Error;
+    }
     checkDisjoint();
     const bool anyDisjoint = getAnyDisjoint(firstQuery, queryCount);
     if (anyDisjoint) {
         return Result::Disjoint;
     }
-    const bool anyError = getAnyInternalError(firstQuery, queryCount);
-    if (anyError) {
+    const bool anyUnwritten = getAnyUnwrittenError(firstQuery, queryCount);
+    if (anyUnwritten) {
         return Result::Error;
     }
     bool allAvail = true;
@@ -115,7 +189,7 @@ QueryPool::Result QueryPool::getResultsAndAvailabilities(uint32_t firstQuery,
             queries[i] = std::chrono::nanoseconds(timestamp);
         }
     }
-    reset(firstQuery, queryCount);
+    // No reset here: queries are reset only via CommandBuffer::resetQueryPool (see getResults).
     if (allAvail) {
         return Result::Available;
     } else {
@@ -128,10 +202,10 @@ bool QueryPool::getAnyDisjoint(uint32_t firstQuery, uint32_t queryCount) {
         queryDisjoint.begin() + firstQuery, queryDisjoint.begin() + firstQuery + queryCount, [](bool b) { return b; });
 }
 
-bool QueryPool::getAnyInternalError(uint32_t firstQuery, uint32_t queryCount) {
-    return std::any_of(queryPool.begin() + firstQuery, queryPool.begin() + firstQuery + queryCount, [](GLuint id) {
-        return id == Invalid;
-    });
+bool QueryPool::getAnyUnwrittenError(uint32_t firstQuery, uint32_t queryCount) {
+    return std::any_of(queryWritten.begin() + firstQuery,
+                       queryWritten.begin() + firstQuery + queryCount,
+                       [](bool written) { return !written; });
 }
 
 } // namespace snap::rhi::backend::opengl

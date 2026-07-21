@@ -43,15 +43,6 @@ uint32_t getFBOIndex(const snap::rhi::backend::opengl::FramebufferTarget target)
 } // unnamed namespace
 
 namespace snap::rhi::backend::opengl {
-/// @brief This function checks if the framebuffer pool is enabled based on the device and context creation info.
-static inline bool isFramebufferPoolEnabled(const Device& device,
-                                            const snap::rhi::backend::opengl::DeviceContextCreateInfo& info) {
-    GLFramebufferPoolOption framebufferPoolOptions = device.getFramebufferPoolOptions();
-    bool isFramebufferPoolSizeSpecified =
-        framebufferPoolOptions > snap::rhi::backend::opengl::GLFramebufferPoolOption::None;
-    return isFramebufferPoolSizeSpecified && info.internalResourcesAllowed;
-}
-
 DeviceContext::DeviceContext(snap::rhi::backend::opengl::Device* device,
                              std::optional<snap::rhi::backend::opengl::Context> context,
                              const snap::rhi::backend::opengl::DeviceContextCreateInfo& info,
@@ -62,10 +53,11 @@ DeviceContext::DeviceContext(snap::rhi::backend::opengl::Device* device,
                     snap::rhi::backend::opengl::Context::makeSharedContext(device->sharingDeviceContext()->glContext)),
       gl(device->getOpenGL()),
       validationLayer(device->getValidationLayer()),
+      framebufferPoolSize(info.framebufferPoolSize),
       fboPool(this),
       glCache(device->getOpenGL()),
       dcUUID(dcUUID),
-      isFBOPoolEnabled(isFramebufferPoolEnabled(*device, info)),
+      isFBOPoolEnabled(info.framebufferPoolSize != 0),
       explicitFenceFlush(info.explicitFenceFlush) {
     SNAP_RHI_REPORT(device->getValidationLayer(),
                     snap::rhi::ReportLevel::Info,
@@ -135,8 +127,25 @@ snap::rhi::DeviceContext::Guard DeviceContext::makeCurrent() {
         initOpenGL(gl);
         didInitOpenGL = true;
     }
-    return snap::rhi::DeviceContext::Guard(snap::rhi::common::move_only_function<void()>(
-        [contextGuard = std::move(contextGuard), oldDC] { currentDC = oldDC; }));
+    return snap::rhi::DeviceContext::Guard(snap::rhi::common::move_only_function<void() noexcept>(
+        [contextGuard = std::move(contextGuard), oldDC]() noexcept { currentDC = oldDC; }));
+}
+
+snap::rhi::DeviceContext::Guard DeviceContext::releaseCurrent() {
+    auto* oldDC = currentDC;
+    auto oldContext = gl::getActiveContext();
+    auto oldSurfaces = gl::getActiveSurfaces();
+    gl::retainContext(oldContext);
+
+    currentDC = nullptr;
+    gl::bindContext(nullptr);
+
+    return snap::rhi::DeviceContext::Guard(
+        snap::rhi::common::move_only_function<void() noexcept>([oldDC, oldContext, oldSurfaces]() noexcept {
+            currentDC = oldDC;
+            gl::bindContextWithSurfaces(oldContext, oldSurfaces);
+            gl::releaseContext(oldContext);
+        }));
 }
 
 DeviceContext* DeviceContext::getCurrent() noexcept {
@@ -183,6 +192,19 @@ FramebufferId DeviceContext::bindFramebuffer(FramebufferTarget target, const Fra
     }
 
     return fboPool.bindFramebuffer(target, description);
+}
+
+std::vector<FramebufferId> DeviceContext::getAliveFramebufferIds() const {
+    std::vector<FramebufferId> ids;
+
+    for (const auto& fbo : fbos) {
+        if (fbo && fbo->hasFramebufferObject()) {
+            ids.push_back(fbo->getFramebufferId());
+        }
+    }
+
+    fboPool.appendAliveFramebufferIds(ids);
+    return ids;
 }
 
 void DeviceContext::freeUnusedFBOs() {

@@ -51,6 +51,7 @@ public:
                                      GLsizei* length,
                                      GLint* params);
     static void memoryBarrierByRegion(GLbitfield barriers);
+    static void memoryBarrier(GLbitfield barriers);
 
     static void dispatchCompute(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z);
 

@@ -14,10 +14,6 @@ class Device;
  *
  * A RenderPass defines how render targets are used within one or more subpasses: attachment formats, load/store
  * operations, and subpass structure.
- *
- * Backends may represent this object differently:
- * - Vulkan typically creates a native render pass object.
- * - Other backends may treat it as a lightweight description used during command encoding.
  */
 class RenderPass : public snap::rhi::DeviceChild {
 public:

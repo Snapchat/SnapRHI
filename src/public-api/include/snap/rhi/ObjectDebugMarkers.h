@@ -13,8 +13,8 @@ namespace snap::rhi {
  * object (buffer/texture/pipeline/encoder/etc.) for debugging and profiling.
  *
  * Behavior is controlled at build time by `SNAP_RHI_ENABLE_DEBUG_LABELS`:
- * - When enabled, this base class stores the label string and backends may also forward it to the native API
- *   (for example, Metal assigns `label` to `MTLResource::label`).
+ * - When enabled, this base class stores the label string and backends may also forward it to the native API so it
+ *   shows up in GPU captures and debuggers.
  * - When disabled, labels are not stored and the methods become cheap no-ops (empty string on get, ignore set).
  */
 class ObjectDebugMarkers : public snap::rhi::common::NonCopyable {

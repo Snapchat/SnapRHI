@@ -73,6 +73,7 @@ snap::rhi::backend::opengl::Instance buildInstance(gl::APIVersion realApiVersion
     result.deleteSync = T::deleteSync;
     result.getInternalformativ = T::getInternalformativ;
     result.memoryBarrierByRegion = T::memoryBarrierByRegion;
+    result.memoryBarrier = T::memoryBarrier;
     result.discardFramebuffer = T::discardFramebuffer;
     result.genSamplers = T::genSamplers;
     result.deleteSamplers = T::deleteSamplers;
@@ -96,6 +97,8 @@ snap::rhi::backend::opengl::Instance buildInstance(gl::APIVersion realApiVersion
     result.unmapBuffer = T::unmapBuffer;
     result.drawArraysInstanced = T::drawArraysInstanced;
     result.drawElementsInstanced = T::drawElementsInstanced;
+    result.drawArraysIndirect = T::drawArraysIndirect;
+    result.drawElementsIndirect = T::drawElementsIndirect;
     result.vertexAttribDivisor = T::vertexAttribDivisor;
     result.vertexAttribI4iv = T::vertexAttribI4iv;
     result.vertexAttribI4uiv = T::vertexAttribI4uiv;
@@ -494,6 +497,8 @@ snap::rhi::Capabilities Profile::buildCapabilities() const {
     // Index buffer
     capabilities.isPrimitiveRestartIndexEnabled = gl.features.isPrimitiveRestartIndexSupported;
     capabilities.isUInt32IndexSupported = gl.features.isUInt32IndexSupported;
+    // GL_UNSIGNED_BYTE indices are core in every GL / GLES version.
+    capabilities.isUInt8IndexSupported = true;
 
     // Storage buffers
     capabilities.isShaderStorageBufferSupported = gl.features.isSSBOSupported;
@@ -505,6 +510,20 @@ snap::rhi::Capabilities Profile::buildCapabilities() const {
     // Instancing
     capabilities.maxVertexAttribDivisor = gl.features.isInstancingSupported ? Unlimited : 1;
     capabilities.isVertexInputRatePerInstanceSupported = gl.features.isInstancingSupported;
+    // baseInstance is emulated by shifting per-instance VB offsets; requires instancing support.
+    // Constraint (asserted in debug): baseInstance must be a multiple of each per-instance binding's divisor.
+    capabilities.isBaseInstanceSupported = gl.features.isInstancingSupported;
+
+    // Indirect draws (glDrawArraysIndirect/glDrawElementsIndirect): GL 4.0+, GLES 3.1+ (false on GLES 3.0)
+    capabilities.isIndirectDrawSupported = gl.features.isIndirectDrawSupported;
+    capabilities.isIndirectDrawBaseInstanceSupported = gl.features.isIndirectDrawBaseInstanceSupported;
+    // Multi-draw indirect is issued as a per-record loop of glDraw*Indirect (no native glMultiDraw* on the GL 4.1
+    // macOS profile), so it is available wherever single indirect draws are.
+    capabilities.isMultiDrawIndirectSupported = gl.features.isIndirectDrawSupported;
+
+    // Bindless descriptor arrays are not supported on the GL 4.1 / GLES profiles (no usable post-bind-update
+    // indexable resource arrays). The OpenGL DescriptorSet rejects array layouts/writes.
+    capabilities.bindlessSupport = snap::rhi::BindlessSupportBits::None;
 
     // Framebuffer fetch
     // Reference: https://www.khronos.org/registry/OpenGL/extensions/EXT/EXT_shader_framebuffer_fetch.txt
@@ -559,6 +578,16 @@ snap::rhi::Capabilities Profile::buildCapabilities() const {
 
     // Dynamic rendering - OpenGL doesn't require explicit render passes
     capabilities.isDynamicRenderingSupported = true;
+
+    // 16-bit floats - GLSL's `mediump` qualifier has no guaranteed bit width, and the
+    // backend does not currently query an extension that exposes a native `float16_t` type
+    // (e.g. `GL_EXT_shader_explicit_arithmetic_types_float16`). Report false until a
+    // consumer needs it; flipping this on later requires an extension probe + plumbing.
+    capabilities.isShaderFloat16Supported = false;
+
+    // 16-bit integers - same story as float16. `GL_EXT_shader_explicit_arithmetic_types_int16`
+    // exposes native `int16_t`/`uint16_t` GLSL types but is not currently probed. Report false.
+    capabilities.isShaderInt16Supported = false;
 
     // ==========================================================================
     // MARK: - Constant Input Rate Support
@@ -683,6 +712,13 @@ snap::rhi::Capabilities Profile::buildCapabilities() const {
         // No alignment requirement for emulated UBOs
         capabilities.minUniformBufferOffsetAlignment = 1;
     }
+
+    // Dynamic descriptors are emulated against bound UBO/SSBO ranges via per-binding offsets in the
+    // GL backend; the per-layout cap matches our internal aggregation budget.
+    constexpr uint32_t kMaxDynamicDescriptorsPerLayout =
+        snap::rhi::SupportedLimit::MaxBoundDescriptorSets * snap::rhi::MaxDynamicOffsetsPerDescriptorSet;
+    capabilities.maxDescriptorSetUniformBuffersDynamic = kMaxDynamicDescriptorsPerLayout;
+    capabilities.maxDescriptorSetStorageBuffersDynamic = kMaxDynamicDescriptorsPerLayout;
 
     // ==========================================================================
     // MARK: - Texture/Sampler Binding Limits (from glGetIntegerv)
@@ -831,6 +867,7 @@ snap::rhi::Capabilities Profile::buildCapabilities() const {
     capabilities.queueFamilyProperties[0].queueFlags =
         snap::rhi::CommandQueueFeatures::Graphics | snap::rhi::CommandQueueFeatures::Transfer;
     capabilities.queueFamilyProperties[0].isTimestampQuerySupported = gl.features.isTimerQuerySupported;
+    capabilities.queueFamilyProperties[0].isInlineTimestampWriteSupported = gl.features.isTimerQuerySupported;
 
     if (capabilities.maxComputeWorkGroupInvocations > 0) {
         capabilities.queueFamilyProperties[0].queueFlags =

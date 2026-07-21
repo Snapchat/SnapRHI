@@ -15,13 +15,10 @@ namespace snap::rhi {
  * @brief Data format of a specialization constant.
  *
  * Specialization constants are provided through `snap::rhi::SpecializationInfo` as a raw byte buffer.
- * Each `SpecializationMapEntry` specifies the constant's @ref SpecializationConstantFormat so backends can interpret
- * and upload the value correctly.
+ * Each `SpecializationMapEntry` specifies the constant's @ref SpecializationConstantFormat so the value can be
+ * interpreted and uploaded correctly.
  *
- * Backend notes:
- * - Vulkan requires boolean specialization constants to use `VkBool32` storage (4 bytes).
- * - Float/Int32/UInt32 values are treated as 32-bit scalars across backends.
- * - OpenGL/WebGPU implementations typically convert these values into defines/constant entries.
+ * All formats are stored as 32-bit scalars in the data buffer; boolean values use 32-bit unsigned integer storage.
  */
 enum class SpecializationConstantFormat : uint32_t {
     /**
@@ -30,9 +27,9 @@ enum class SpecializationConstantFormat : uint32_t {
     Undefined = 0,
 
     /**
-     * @brief 32-bits boolean value(32-bit unsigned integer value).
+     * @brief 32-bit boolean value stored as a 32-bit unsigned integer.
      *
-     * Interpreted as a boolean scalar. For Vulkan, the value is expected to be stored as a 32-bit `VkBool32`.
+     * Interpreted as a boolean scalar: zero means false, any non-zero value means true.
      */
     Bool32,
 

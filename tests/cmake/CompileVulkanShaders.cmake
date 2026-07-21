@@ -56,14 +56,22 @@ function(compile_vulkan_shaders)
         get_filename_component(SHADER_NAME ${SHADER_FILE} NAME)
         set(SPV_FILE "${SPV_DIR}/${SHADER_NAME}.spv")
 
+        # Target Vulkan 1.0 (SPIR-V 1.0) by default so the modules load on 1.0 test devices. Only shaders that use
+        # newer features (bindless: GL_EXT_nonuniform_qualifier / runtime descriptor arrays) target 1.2; those tests
+        # already request a 1.2+ device.
+        set(SHADER_TARGET_ENV "vulkan1.0")
+        if(SHADER_NAME MATCHES "bindless")
+            set(SHADER_TARGET_ENV "vulkan1.2")
+        endif()
+
         add_custom_command(
             OUTPUT "${SPV_FILE}"
             COMMAND ${GLSLC_EXECUTABLE}
-                    --target-env=vulkan1.0
+                    --target-env=${SHADER_TARGET_ENV}
                     -o "${SPV_FILE}"
                     "${SHADER_FILE}"
             DEPENDS "${SHADER_FILE}"
-            COMMENT "Compiling Vulkan shader: ${SHADER_NAME}"
+            COMMENT "Compiling Vulkan shader: ${SHADER_NAME} (${SHADER_TARGET_ENV})"
             VERBATIM
         )
 

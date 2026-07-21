@@ -22,21 +22,26 @@ and how to verify performance in your own workloads.
 
 ## 1. Design Principles
 
-### 1.1 No Hidden Allocations on the Hot Path
+### 1.1 Allocation-Controlled Hot Paths
 
-Command recording, descriptor binding, and draw/dispatch calls **never allocate
-heap memory**. All transient storage uses backend-specific strategies:
+Fixed-limit command operations use stack or inline storage. Variable-size state is reserved or pooled before normal
+recording and retains capacity across command-buffer reuse. It grows only when a workload exceeds that retained
+capacity; this is deliberately documented rather than hidden behind an absolute allocation-free claim.
 
 | Backend | Hot-Path Allocation Strategy |
 |---------|----------------------------|
-| **Metal** | Pooled `ResourceBatcher` instances (acquired/released per encoder) with pre-sized vectors (256 initial entries). Descriptor sub-allocation from a single `MTLBuffer`. |
-| **Vulkan** | Pre-allocated `VkCommandPool` array (64 slots). `VkDescriptorPool` block allocation. |
-| **OpenGL** | Linear command allocator (arena) inspired by Dawn. Commands are placement-new'd into a contiguous buffer — zero individual allocations during recording. |
+| **Metal** | Pooled `ResourceBatcher` instances use 256-entry inline buckets. Descriptor sets sub-allocate from a shared `MTLBuffer`. Large barrier lists are emitted in fixed-size chunks. |
+| **Vulkan** | Fixed-limit descriptor, vertex-buffer, attachment, and clear-value translation uses stack/inline arrays. Large barrier lists are emitted in fixed-size chunks. Public command pools recycle native command storage. |
+| **OpenGL** | A retained linear command arena placement-constructs commands contiguously. Batched copies and barriers are split into fixed-size command records. |
 
 The OpenGL command allocator enforces this at the type level — all command
 structs must be **trivially destructible** (verified by `static_assert`),
-so the entire recording buffer can be freed in one operation without walking
-individual destructors.
+so the entire recording buffer can be rewound without walking individual destructors. The arena can grow if
+`CommandPoolCreateInfo::commandMemorySize` is exhausted, then reuses the larger allocation on subsequent recordings.
+
+Retained command buffers reserve common-case resource and interop-reference capacity at construction. An unusually
+large recording can grow those vectors; `CommandPoolCreateFlags::UnretainedResources` removes shared-ownership and
+storage work in Release builds when the application can guarantee lifetime safety itself.
 
 ### 1.2 Compile-Switchable Validation
 
@@ -69,8 +74,8 @@ them per-frame:
 | Resource | Pooling Mechanism |
 |----------|------------------|
 | **Fences** | `FencePool` — acquires/releases reusable internal fences across all backends |
-| **Command buffers (OpenGL)** | `CommandBufferPool` — maintains free/used lists, resets rather than re-allocates |
-| **Command pools (Vulkan)** | Fixed-size pool of 64 `VkCommandPool` instances with availability queue |
+| **Command buffers** | Public `CommandPool` — preconstructs a bounded set of backend wrappers and recycles them across all backends |
+| **Command pools (Vulkan)** | Each public pool owns one native `VkCommandPool`; retained and individually resettable command buffers reuse native allocations |
 | **Framebuffers (OpenGL)** | `FramebufferPool` — caches GL framebuffer objects by hashed description |
 | **Descriptor memory (Metal)** | Sub-allocates from a single `MTLBuffer` with atomic block tracking |
 | **Resource batchers (Metal)** | Pooled `ResourceBatcher` instances with acquire/release lifecycle |
@@ -78,9 +83,8 @@ them per-frame:
 ### 1.4 Two Retention Modes
 
 Applications can opt out of automatic reference retention for maximum
-throughput. `CommandBufferCreateFlags::UnretainedResources` skips the
-`ResourceResidencySet` bookkeeping entirely — the application guarantees
-resource lifetimes manually, and SnapRHI adds zero overhead.
+throughput. In Release builds, `CommandPoolCreateFlags::UnretainedResources` skips `ResourceResidencySet`
+bookkeeping entirely. The application then guarantees every recorded resource's lifetime through GPU completion.
 
 See [Resource Management — Retention Modes](resource-management.md#11-commandbuffer-retention-modes)
 for the full contract.
@@ -101,7 +105,7 @@ for the full contract.
 
 | Technique | Details |
 |-----------|---------|
-| **Pre-allocated command pools** | Fixed array of 64 `VkCommandPool` objects with a `std::queue` for O(1) acquire/release. |
+| **Application-sized command pools** | Each public `CommandPool` preconstructs its bounded wrapper set and owns one native `VkCommandPool`. Native command buffers are reused except when an unretained, non-resettable buffer returns its allocation on release. |
 | **Descriptor pool allocation** | Standard `VkDescriptorPool` block allocation — set creation is a fast pool sub-allocation. |
 
 ### 2.3 OpenGL
@@ -111,7 +115,7 @@ for the full contract.
 | **Linear command allocator** | Arena-style allocator that grows by doubling (starting at 2 KB). Commands are POD structs, placement-new'd sequentially. Iterated via `CommandIterator` without any virtual dispatch. |
 | **Comprehensive state cache** | `StateCache` tracks all GL state (buffers, textures, samplers, programs, framebuffers, viewport, depth, stencil, blending, vertex attributes, feature toggles). Every `set*()` call checks the cache first via `inline` `should*()` methods — redundant `gl*` calls are eliminated before reaching the driver. |
 | **Framebuffer cache** | `FramebufferPool` caches `GLuint` framebuffer objects keyed by a hashed attachment description — identical render pass configurations reuse existing FBOs. |
-| **Command buffer pool** | `CommandBufferPool` recycles command buffers via free/used lists — `reset()` instead of delete + new. |
+| **Command buffer pool** | The public `CommandPool` uses the common fixed-capacity recycler; each reused buffer rewinds its CPU command arena instead of recreating it. |
 | **No `glGet*` calls** | The state cache explicitly avoids `glGet*` queries during rendering, which would force a GPU→CPU sync and stall the pipeline. All state is tracked CPU-side. |
 
 ---
@@ -128,11 +132,11 @@ These operations are called many times per frame (inner-loop hot path).
 
 | Operation | Metal | Vulkan | OpenGL |
 |-----------|-------|--------|--------|
-| **`draw` / `drawIndexed`** | Virtual call → `pipelineState.setAllStates()` (deferred descriptor bind via Obj-C messages) → native draw | Virtual call → `bindDescriptorSets()` (deferred `vkCmdBindDescriptorSets`) → native draw | Virtual call → placement-new `DrawCmd` into arena (no heap alloc). Actual GL calls happen later during replay. |
+| **`draw` / `drawIndexed`** | Virtual call → flushes deferred dynamic-offset/resource state when dirty → native draw | Virtual call → native draw | Virtual call → placement-new `DrawCmd` into arena. Actual GL calls happen later during replay. |
 | **`bindRenderPipeline`** | Virtual call → `static_cast` → stores pipeline pointer + sets depth bias via Obj-C message → `resourceResidencySet.track()` | Virtual call → `static_cast` → `vkCmdBindPipeline` → `resourceResidencySet.track()` | Virtual call → placement-new `SetRenderPipelineCmd` into arena → `resourceResidencySet.track()` |
-| **`bindDescriptorSet`** | Virtual call → `static_cast` → stores in fixed-size array (compared against previous, no native call until draw) | Virtual call → `static_cast` → stores `VkDescriptorSet` handle + copies dynamic offsets into `std::vector` (no native call until draw) | Virtual call → placement-new `BindDescriptorSetCmd` + copies dynamic offsets into fixed-size array → `collectReferences()` |
-| **`bindVertexBuffer`** | Virtual call → `static_cast` → stores pointer (deferred) → `track()` | Virtual call → `static_cast` → calls `bindVertexBuffers` → **heap-allocates** `std::vector<VkBuffer>` + `std::vector<VkDeviceSize>` → `vkCmdBindVertexBuffers` → `track()` | Virtual call → placement-new `SetVertexBufferCmd` → `track()` |
-| **`bindVertexBuffers`** _(multi)_ | Virtual call → loop of `static_cast` + store → `track()` per buffer | Same as single — **heap alloc** for temp vectors | Virtual call → placement-new `SetVertexBuffersCmd` → `track()` per buffer |
+| **`bindDescriptorSet`** | Virtual call → binds argument-buffer state → stores bounded dynamic offsets → retains referenced resources | Virtual call → fixed stack array → `vkCmdBindDescriptorSets` | Virtual call → placement-new `BindDescriptorSetCmd` + bounded dynamic-offset copy → retains referenced resources |
+| **`bindVertexBuffer`** | Virtual call → native buffer bind → `track()` | Virtual call → one-element stack translation → `vkCmdBindVertexBuffers` → `track()` | Virtual call → placement-new `SetVertexBufferCmd` → `track()` |
+| **`bindVertexBuffers`** _(multi)_ | Virtual call → loop of native binds + `track()` | Fixed stack arrays → `vkCmdBindVertexBuffers` → `track()` per buffer | Virtual call → one bounded `SetVertexBuffersCmd` → `track()` per buffer |
 | **`bindIndexBuffer`** | Virtual call → `static_cast` → stores pointer + offset (no native call) → `track()` | Virtual call → `static_cast` → `vkCmdBindIndexBuffer` → `track()` | Virtual call → placement-new `SetIndexBufferCmd` → `track()` |
 | **`setViewport`** | Virtual call → struct conversion → `[encoder setViewport:]` | Virtual call → `static_cast` → `vkCmdSetViewport` + `vkCmdSetScissor` | Virtual call → placement-new `SetViewportCmd`. During replay: `gl.viewport()` through state cache `shouldViewport()` |
 | **`setDepthBias`** | Virtual call → stores values → conditional `[encoder setDepthBias:...]` | Virtual call → `static_cast` → `vkCmdSetDepthBias` | Virtual call → placement-new `SetDepthBiasCmd` |
@@ -141,56 +145,46 @@ These operations are called many times per frame (inner-loop hot path).
 
 #### Key observations
 
-- **Metal and Vulkan call native APIs inline** during encoding (no deferred
-  command buffer). Metal defers _descriptor set binding_ until draw time via
-  `setAllStates()`. Vulkan defers descriptor set binding until draw via
-  `bindDescriptorSets()`.
+- **Metal and Vulkan call native APIs inline** during encoding. Metal retains some dirty resource/dynamic-offset state
+  for a bounded flush before draw or dispatch; Vulkan binds descriptor sets immediately.
 - **OpenGL records all commands into a linear allocator** (arena). The actual
   `gl*` calls happen during `replayCommands()` at submit time, where the
   `RenderCmdPerformer` walks the arena via `CommandIterator` (no virtual
   dispatch during replay — just a `switch` on command IDs).
-- **Vulkan `bindVertexBuffers` allocates temporary `std::vector`s** on each
-  call to transform handle types. This is a known overhead for the multi-buffer
-  path. The single-buffer path (`bindVertexBuffer`) still goes through
-  `bindVertexBuffers` internally with a span of size 1.
+- Fixed API limits such as `MaxVertexBuffers`, `MaxBoundDescriptorSets`, and `MaxAttachments` size translation arrays,
+  avoiding per-call heap allocation while making invalid ranges explicit precondition violations.
 
 ### 3.2 Resource Retention (`track()`)
 
 Every bind/record operation calls `resourceResidencySet.track()` per resource.
-In **retained mode** (default), this:
+In **retained mode** (default), this obtains a strong reference directly from the resource's `weak_from_this()` state
+and appends it to the command buffer's pre-reserved vector. It does not touch the diagnostic live-resource tracker and
+therefore performs no tracker mutex acquisition or hash lookup. Consecutive duplicate resources are rejected before
+the weak lock.
 
-1. Calls `device->resolveResource(ptr)` which does a **mutex-locked**
-   `std::unordered_map::find` in `DeviceResourceRegistry` and returns a
-   `shared_ptr` (weak → lock).
-2. Pushes the `shared_ptr` into a `std::vector` (amortized O(1), but involves
-   an atomic ref-count increment).
-
-In **unretained mode** (`UnretainedResources` flag), `track()` is a no-op in
-Release builds — zero overhead. In debug builds with slow validations, it
-records a `weak_ptr` for lifetime checking instead.
+In **unretained mode** (`CommandPoolCreateFlags::UnretainedResources`), `track()` returns after its mode check in
+Release builds. In debug builds with slow validations, recording stores `weak_ptr` observations and submission
+snapshots them for fence-scoped lifetime checking instead.
 
 | Retention Mode | Per-`track()` Cost |
 |----------------|-------------------|
-| **Retained** (default) | Mutex lock + hash lookup + `shared_ptr` copy (atomic increment) + `vector::push_back` |
-| **Unretained** (Release) | **Zero** — early return, no work |
-| **Unretained** (Debug + slow validations) | Mutex lock + hash lookup + `weak_ptr` copy |
+| **Retained** (default) | Weak-to-strong reference acquisition + pre-reserved `vector::push_back`; adjacent duplicates are a pointer comparison |
+| **Unretained** (Release) | One mode check; no reference-count or container work |
+| **Unretained** (Debug + slow validations) | Weak lifetime observation appended to pre-reserved diagnostic storage |
 
-> **Implication:** For maximum throughput, use `UnretainedResources` and manage
-> lifetimes manually. This eliminates the per-operation mutex acquisition on the
-> hot path.
+> **Implication:** Retained mode is lock-free but still pays shared ownership bookkeeping. Use
+> `CommandPoolCreateFlags::UnretainedResources` only when the application can enforce lifetimes through GPU completion.
 
 ### 3.3 Encoder Lifecycle (Begin / End)
 
 | Phase | Metal | Vulkan | OpenGL |
 |-------|-------|--------|--------|
-| **`beginEncoding` (RenderPass)** | Creates `MTLRenderPassDescriptor` → `[commandBuffer renderCommandEncoderWithDescriptor:]` → tracks attachments | Tracks attachments → image layout transitions via `ImageLayoutManager` (may emit `vkCmdPipelineBarrier`) → **heap-allocates** `std::vector<VkClearValue>` → `vkCmdBeginRenderPass` | Placement-new `BeginRenderPassCmd` into arena → tracks attachments |
-| **`beginEncoding` (Dynamic Rendering)** | Creates `MTLRenderPassDescriptor` → native encoder | Tracks attachments → image layout transitions → **heap-allocates** `std::vector<VkRenderingAttachmentInfo>` → `vkCmdBeginRendering` | Placement-new `BeginRenderPass1Cmd` into arena |
+| **`beginEncoding` (RenderPass)** | Creates `MTLRenderPassDescriptor` → native encoder → tracks attachments | Tracks attachments → resolves inline image views/clear values → `vkCmdBeginRenderPass` | Placement-new `BeginRenderPassCmd` into arena → tracks attachments |
+| **`beginEncoding` (Dynamic Rendering)** | Creates `MTLRenderPassDescriptor` → native encoder | Tracks attachments → builds an inline bounded attachment list → `vkCmdBeginRendering` | Placement-new `BeginRenderPass1Cmd` into arena |
 | **`endEncoding`** | `[encoder endEncoding]` → clears pipeline state | `vkCmdEndRenderPass` or `vkCmdEndRendering` → resets descriptor state | Placement-new `EndRenderPassCmd` |
 
-> **Vulkan `beginEncoding` has the highest per-call overhead** due to
-> image layout management (`ImageLayoutManager` maintains a per-image
-> `std::unordered_map` of layout state and may emit pipeline barriers) and
-> temporary vector allocations for clear values and attachment info.
+Vulkan attachment and clear-value translations are bounded by public API limits and remain inline. Any native image
+layout work remains part of the backend operation rather than a container-allocation cost.
 
 ### 3.4 Command Buffer Submission
 
@@ -201,19 +195,21 @@ records a `weak_ptr` for lifetime checking instead.
 | Fence acquisition (via `buildFence`) | `FencePool::acquireFence()` — mutex lock + linear scan for reusable fence | Pool avoids `createFence` on hot path |
 | Semaphore wait/signal | Per-semaphore native wait/signal | Metal: Obj-C dispatch. Vulkan: native semaphore handles. OpenGL: `glFenceSync` |
 | Native submit | `[mtlCommandBuffer commit]` / `vkQueueSubmit` / GL command replay | Core driver cost |
-| `submissionTracker.track()` | Mutex lock + `resolveResource` (mutex + hash lookup) × 2 + push into slot | Only in retained mode |
-| **OpenGL-specific: `replayCommands()`** | Mutex lock on queue → reset GL state cache → iterate arena via `CommandIterator` (`switch` dispatch) → `RenderCmdPerformer` calls `gl*` through state cache | The GL submit is where actual GPU commands are issued. State cache `should*()` checks (inline comparisons) filter redundant calls. |
+| `submissionTracker.track()` | Retained: mutex lock + strong command-buffer/fence resolution + slot update. Slow validation: weak lifetime snapshot + slot update | Retained mode, or unretained mode only when slow validation is enabled |
+| **OpenGL-specific: `replayCommands()`** | Reset GL state cache → iterate arena via `CommandIterator` (`switch` dispatch) → `RenderCmdPerformer` calls `gl*` through state cache | Queue use is externally synchronized by contract; no internal queue mutex is taken. State-cache comparisons filter redundant native calls. |
 
 ### 3.5 Resource Creation
 
 All creation methods go through `Device::createResource<>()`, which:
 
-1. `new` — heap-allocates the backend implementation object.
-2. Wraps in `std::shared_ptr` with a **custom deleter** that will call
-   `DeviceResourceRegistry::erase()` on destruction.
-3. `DeviceResourceRegistry::insert()` — **mutex lock** + `std::unordered_map::insert`.
-4. Backend-specific initialization (native API object creation, struct
-   translation).
+1. `new` — heap-allocates and constructs the backend implementation object, including its native API initialization.
+2. Wraps it in `std::shared_ptr` with a **custom deleter** that carries its live-resource tracker slot.
+3. Registers the object in the live-resource tracker — **mutex lock** + amortized vector append at a new high-water
+   mark, or O(1) reuse of a vacant slot. Reused slots require no allocation.
+
+The tracker stores one raw pointer and an embedded free-list link per slot. Resource deleters unregister before object
+destruction, allowing diagnostic snapshots to obtain `weak_from_this()` under the tracker mutex without storing a
+second weak reference per resource.
 
 | Operation | Additional Backend Cost |
 |-----------|----------------------|
@@ -222,7 +218,7 @@ All creation methods go through `Device::createResource<>()`, which:
 | **Create render pipeline** | Metal: `[device newRenderPipelineStateWithDescriptor:]` (may compile shaders). Vulkan: `vkCreateGraphicsPipelines` (may compile shaders). OpenGL: `glLinkProgram` + state translation. |
 | **Create sampler** | Metal: `[device newSamplerStateWithDescriptor:]`. Vulkan: `vkCreateSampler`. OpenGL: `glGenSamplers` + `glSamplerParameter*`. |
 | **Create descriptor set** | Metal: argument buffer sub-allocation from `DescriptorPool`. Vulkan: `vkAllocateDescriptorSets` from pool. OpenGL: stores binding metadata. |
-| **Create command buffer** | Metal: `[commandQueue commandBuffer]` + encoder allocation. Vulkan: `vkAllocateCommandBuffers` from pre-allocated `CommandPool`. OpenGL: allocates `CommandAllocator` arena (initial 2 KB). |
+| **Create command buffer** | Recycles a backend wrapper from a `CommandPool`; normal `shared_ptr`/live-tracker bookkeeping still applies. Metal: fresh one-shot `[commandQueue commandBuffer]`. Vulkan: retained or individually resettable pools reset and reuse the same native command buffer; unretained pools without individual reset allocate after the previous native buffer was freed on release. OpenGL: reuses its reserved `CommandAllocator` arena. |
 
 > **Pipeline creation is the most expensive operation** — it may trigger shader
 > compilation. Use `PipelineCache` to amortize this cost.
@@ -231,11 +227,11 @@ All creation methods go through `Device::createResource<>()`, which:
 
 Destruction happens when the last `shared_ptr` reference is released:
 
-1. Custom deleter calls `DeviceResourceRegistry::erase()` — **mutex lock** +
-   `std::unordered_map::erase`.
-2. Backend destructor releases native API objects.
-3. (Slow validations only) Validates resource lifetimes across in-flight
-   submissions.
+1. The custom deleter unregisters its known slot — **mutex lock** + O(1) free-list insertion, with no lookup or
+   allocation.
+2. (Slow validations only) Scans incomplete submissions for weak observations of the erased resource.
+3. The backend object is destroyed, or a command-buffer wrapper is released to its pool. In an unretained Vulkan pool
+   without individual reset, release also returns the native command-buffer allocation.
 
 ### 3.7 Descriptor Set Updates
 
@@ -261,22 +257,22 @@ No additional SnapRHI overhead beyond the virtual call + `static_cast`.
 
 | Build Configuration | Cost |
 |--------------------|------|
-| **Validation disabled** (Release default) | **Zero** — `if constexpr` eliminates all validation code from the binary |
+| **Tag-gated validation disabled** (Release default) | **Zero** for those checks — `if constexpr` removes them; unrecoverable critical invariant reporting remains compiled |
 | **Validation enabled** (selective tags) | Per-enabled-tag checks at each guarded call site |
-| **Slow validations** (`SNAP_RHI_ENABLE_SLOW_VALIDATIONS`) | Additional per-`track()` `weak_ptr` recording + per-submit lifetime validation scan |
+| **Slow validations** (`SNAP_RHI_ENABLE_SLOW_VALIDATIONS`) | Additional per-`track()` weak observations + submission snapshot + lifetime scans when resources are destroyed |
 
 ### 3.10 Summary Table
 
 | Operation Category | Overhead vs. Raw API | Dominant Cost |
 |-------------------|---------------------|---------------|
-| Draw / dispatch | Virtual call + deferred descriptor flush | ~1–2 ns virtual call; descriptor flush is O(bound sets) |
+| Draw / dispatch | Virtual call plus native recording/replay work | Metal flushes dirty bounded state; Vulkan records directly; OpenGL writes its arena |
 | Dynamic state (viewport, depth bias, etc.) | Virtual call | Metal/Vulkan: inline native call. OpenGL: arena write (replay adds state cache check) |
-| Bind vertex/index buffer | Virtual call + `track()` | Retained mode: mutex + hash lookup per resource. Vulkan multi-bind: temp vector alloc |
-| Bind descriptor set | Virtual call + store | Deferred — no native call until draw |
-| Begin/end render pass | Virtual call + attachment setup | Vulkan: image layout transitions + temp allocs. Metal: Obj-C descriptor creation. OpenGL: arena write |
-| Submit command buffer | Fence pool + submission tracker | Mutex locks (fence pool, submission tracker, GL queue). OpenGL: full command replay |
-| Resource creation | `shared_ptr` + registry insert | Mutex lock + native API object creation. Pipelines: may compile shaders |
-| Resource destruction | `shared_ptr` custom deleter | Mutex lock + registry erase + native API release |
+| Bind vertex/index buffer | Virtual call + native/recorded bind + `track()` | Retained mode: lock-free shared ownership; fixed-limit translations remain inline |
+| Bind descriptor set | Virtual call + backend bind/record | Exact dynamic-offset validation is compiled out when disabled; fixed arrays cover API limits |
+| Begin/end render pass | Virtual call + attachment setup | Fixed-limit translations remain inline; native descriptor/layout work still applies |
+| Submit command buffer | Fence pool + submission tracker | Submission/fence trackers synchronize shared state; OpenGL performs full command replay |
+| Resource creation | `shared_ptr` + live-tracker registration | Mutex lock + amortized slot-vector growth + native API object creation. Pipelines: may compile shaders |
+| Resource destruction | `shared_ptr` custom deleter | Mutex lock + O(1) slot recycle + native API release |
 | Descriptor writes | Virtual call + backend write | Metal: memory write. Vulkan: `vkUpdateDescriptorSets`. OpenGL: store metadata |
 
 > **Note on virtual dispatch:** SnapRHI uses virtual functions for backend
@@ -285,11 +281,9 @@ No additional SnapRHI overhead beyond the virtual call + `static_cast`.
 > build against a single backend can expect the compiler to devirtualize `final`
 > class methods in many cases (all backend classes are marked `final`).
 >
-> **Note on mutexes:** The `DeviceResourceRegistry` mutex appears on every
-> `track()` call in retained mode and every resource create/destroy. In
-> practice, these are uncontended single-thread locks (nanosecond cost). For
-> maximum throughput on the recording hot path, use `UnretainedResources` to
-> bypass this entirely.
+> **Note on mutexes:** The live-resource tracker mutex is confined to resource create/destroy and diagnostics.
+> Retained `track()` calls use the resource's own shared-ownership state and do not acquire it. Fence and submission
+> pools still synchronize their shared queue-level state.
 
 ---
 
@@ -358,12 +352,17 @@ SnapRHI provides cross-backend GPU timestamp queries via `QueryPool`:
 ```cpp
 auto queryPool = device->createQueryPool({ .queryCount = 2 });
 
-commandBuffer->resetQueryPool(queryPool, 0, 2);
-commandBuffer->writeTimestamp(queryPool, 0);  // start
-// ... render work ...
-commandBuffer->writeTimestamp(queryPool, 1);  // end
+commandBuffer->resetQueryPool(queryPool.get(), 0, 2);
 
-auto results = queryPool->getResults(0, 2);
+// Timestamps are recorded at the encoding-scope boundaries.
+auto* encoder = commandBuffer->getComputeCommandEncoder();
+encoder->beginEncoding(snap::rhi::PassTimestampWrites{
+    .queryPool = queryPool.get(), .beginningOfPassWriteIndex = 0, .endOfPassWriteIndex = 1});
+// ... GPU work ...
+encoder->endEncoding();
+
+std::array<std::chrono::nanoseconds, 2> results{};
+queryPool->getResults(0, 2, results);
 auto gpuTime = results[1] - results[0];  // std::chrono::nanoseconds
 ```
 

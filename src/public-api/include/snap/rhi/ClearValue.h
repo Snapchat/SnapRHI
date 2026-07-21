@@ -16,19 +16,10 @@ namespace snap::rhi {
 /**
  * @brief Clear color value used when clearing a color attachment.
  *
- * This is a union matching the spirit of Vulkan's `VkClearColorValue`.
- * The correct member to use depends on the attachment's pixel format:
+ * Only the member matching the attachment's pixel format class is read:
  * - For normalized and floating-point formats, populate `float32`.
  * - For signed integer formats, populate `int32`.
  * - For unsigned integer formats, populate `uint32`.
- *
- * ## Backend behavior
- * - **OpenGL** chooses the clear API based on the attachment format:
- *   - float formats: `glClearColor` / `glClearBufferfv`
- *   - signed int formats: `glClearBufferiv`
- *   - unsigned int formats: `glClearBufferuiv`
- * - **Vulkan** converts this to `VkClearValue` when beginning a render pass.
- * - **Metal** uses the clear values to set `MTLRenderPassDescriptor` clear colors.
  *
  * @note `float32` is value-initialized to `{0,0,0,0}`.
  */
@@ -46,8 +37,6 @@ union ClearColorValue {
 /**
  * @brief Clear value used when clearing a depth/stencil attachment.
  *
- * Mirrors Vulkan's `VkClearDepthStencilValue`.
- *
  * ## Defaults
  * - `depth` defaults to 1.0 (far plane).
  * - `stencil` defaults to 0.
@@ -63,8 +52,7 @@ struct ClearDepthStencilValue {
 /**
  * @brief Union of clear values for color or depth/stencil attachments.
  *
- * This mirrors Vulkan's `VkClearValue` and is used by render pass / dynamic rendering APIs to specify per-attachment
- * clear values.
+ * Used by render pass / dynamic rendering APIs to specify per-attachment clear values.
  *
  * @note Which member is read depends on the attachment type:
  * - color attachments read `color`

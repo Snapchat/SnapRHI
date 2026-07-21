@@ -27,7 +27,9 @@ public:
     void setBuffer(const uint32_t binding, Buffer* buffer, const uint32_t offset);
     void setPipeline(const RenderPipeline* renderPipeline);
 
-    void bind(DeviceContext* dc);
+    /// Per-instance attributes are shifted by `(baseInstance / divisor) * stride` to emulate
+    /// `glDraw*InstancedBaseInstance` (gl_BaseInstance is not exposed under emulation).
+    void bind(DeviceContext* dc, const uint32_t baseInstance = 0);
     void clear();
 
 private:
@@ -39,5 +41,6 @@ private:
     const RenderPipeline* renderPipeline = nullptr;
     std::bitset<snap::rhi::MaxVertexAttributes> isAttribEnabled;
     std::bitset<snap::rhi::MaxVertexBuffers> updateMask;
+    uint32_t appliedBaseInstance = 0;
 };
 } // namespace snap::rhi::backend::opengl

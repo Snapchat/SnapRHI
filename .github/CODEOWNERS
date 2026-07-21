@@ -13,10 +13,10 @@
 
 # ── Backend implementations ──────────────────────────────────────────────────
 /src/backend/common/                    @vdeviatkovSC @shanumante-sc
-/src/backend/metal/                     @vdeviatkovSC @smarton-sc @shanumante-sc
+/src/backend/metal/                     @vdeviatkovSC @shanumante-sc
 /src/backend/noop/                      @vdeviatkovSC @shanumante-sc
-/src/backend/opengl/                    @vdeviatkovSC @smarton-sc @shanumante-sc
-/src/backend/vulkan/                    @vdeviatkovSC @smarton-sc @shanumante-sc
+/src/backend/opengl/                    @vdeviatkovSC @shanumante-sc
+/src/backend/vulkan/                    @vdeviatkovSC @shanumante-sc
 
 # ── Build system & CI ────────────────────────────────────────────────────────
 CMakeLists.txt                          @vdeviatkovSC

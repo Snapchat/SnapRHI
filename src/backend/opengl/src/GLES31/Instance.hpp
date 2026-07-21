@@ -10,6 +10,7 @@ public:
     static snap::rhi::backend::opengl::Features buildFeatures(gl::APIVersion realApiVersion);
 
     static void memoryBarrierByRegion(GLbitfield barriers);
+    static void memoryBarrier(GLbitfield barriers);
     static void texStorage2DMultisample(snap::rhi::backend::opengl::TextureTarget target,
                                         GLsizei samples,
                                         snap::rhi::backend::opengl::SizedInternalFormat internalformat,
@@ -35,6 +36,9 @@ public:
     static GLuint getProgramResourceIndex(GLuint program, GLenum programInterface, const char* name);
 
     static void dispatchCompute(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z);
+
+    static void drawArraysIndirect(GLenum mode, const void* indirect);
+    static void drawElementsIndirect(GLenum mode, GLenum type, const void* indirect);
 
     static void getTexLevelParameteriv(GLenum target, GLint level, GLenum pname, GLint* params);
 };

@@ -19,17 +19,14 @@ class Texture;
  * A texture view is a reinterpretation of an existing texture resource with an optional format override, subresource
  * range (mip levels / array layers), and component swizzle mapping.
  *
- * Backend notes:
- * - Vulkan can create views via image views; some view settings may be limited by the underlying image format and
- *   usage.
- * - Metal supports texture views, but some features (e.g., component swizzle) may require newer OS versions.
- *
+ * Texture view support is reported via `snap::rhi::Capabilities::isTextureViewSupported`; individual view settings may
+ * additionally be limited by the underlying texture's format and usage.
  */
 struct TextureViewInfo {
     /**
      * @brief View format.
      *
-     * This may differ from the underlying texture format when the backend allows compatible reinterpretation.
+     * May differ from the underlying texture format, but must be a compatible reinterpretation of it.
      */
     PixelFormat format = PixelFormat::R8G8B8A8Unorm;
 
@@ -50,8 +47,8 @@ struct TextureViewInfo {
     /**
      * @brief Component swizzle mapping used when sampling from this view.
      *
-     * @note Backend support varies. For example, Vulkan view swizzles may be restricted or currently treated as
-     * identity by the backend, and Metal swizzles may require newer OS versions.
+     * @note Swizzle support is reported via `snap::rhi::Capabilities::isTextureFormatSwizzleSupported`; where
+     * unsupported, the mapping may be ignored and treated as identity.
      */
     ComponentMapping components = DefaultComponentMapping;
 
@@ -61,7 +58,7 @@ struct TextureViewInfo {
 /**
  * @brief Parameters controlling creation of a texture view.
  *
- * @note The source @texture must remain alive for the lifetime of the created view.
+ * @note The source @ref texture must remain alive for the lifetime of the created view.
  */
 struct TextureViewCreateInfo {
     TextureViewInfo viewInfo{};

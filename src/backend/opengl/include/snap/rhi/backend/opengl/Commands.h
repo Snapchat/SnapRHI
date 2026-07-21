@@ -34,6 +34,8 @@ class ComputePipeline;
 
 namespace snap::rhi::backend::opengl {
 
+class QueryPool;
+
 static constexpr uint32_t MaxCopyInfos = 8u;
 static constexpr uint32_t MaxBarrierInfos = 8u;
 
@@ -65,6 +67,10 @@ enum class Command : uint32_t {
     InvokeCustomCallback,
     Draw,
     DrawIndexed,
+    DrawIndirect,
+    DrawIndexedIndirect,
+    MultiDrawIndirect,
+    MultiDrawIndexedIndirect,
     EndRenderPass,
 
     // Transfer commands
@@ -75,6 +81,10 @@ enum class Command : uint32_t {
     CopyTextureToTexture,
     GenerateMipmap,
     EndBlitPass,
+
+    // query commands
+    ResetQueryPool,
+    WriteTimestamp,
 
     // debug commands
     BeginDebugGroup,
@@ -205,6 +215,7 @@ struct DrawCmd {
     uint32_t firstVertex = 0;
     uint32_t vertexCount = 0;
     uint32_t instanceCount = 1;
+    uint32_t baseInstance = 0;
 };
 SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(DrawCmd);
 
@@ -212,8 +223,37 @@ struct DrawIndexedCmd {
     uint32_t firstIndex = 0;
     uint32_t indexCount = 0;
     uint32_t instanceCount = 1;
+    uint32_t baseInstance = 0;
 };
 SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(DrawIndexedCmd);
+
+struct DrawIndirectCmd {
+    snap::rhi::Buffer* argsBuffer = nullptr;
+    uint64_t offset = 0;
+};
+SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(DrawIndirectCmd);
+
+struct DrawIndexedIndirectCmd {
+    snap::rhi::Buffer* argsBuffer = nullptr;
+    uint64_t offset = 0;
+};
+SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(DrawIndexedIndirectCmd);
+
+struct MultiDrawIndirectCmd {
+    snap::rhi::Buffer* argsBuffer = nullptr;
+    uint64_t offset = 0;
+    uint32_t drawCount = 0;
+    uint32_t stride = 0;
+};
+SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(MultiDrawIndirectCmd);
+
+struct MultiDrawIndexedIndirectCmd {
+    snap::rhi::Buffer* argsBuffer = nullptr;
+    uint64_t offset = 0;
+    uint32_t drawCount = 0;
+    uint32_t stride = 0;
+};
+SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(MultiDrawIndexedIndirectCmd);
 
 struct SetStencilReferenceCmd {
     StencilFace face = StencilFace::FrontAndBack;
@@ -292,4 +332,17 @@ SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(BeginDebugGroupCmd
 
 struct EndBlitPassCmd {};
 SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(EndBlitPassCmd);
+
+struct ResetQueryPoolCmd {
+    snap::rhi::backend::opengl::QueryPool* queryPool = nullptr;
+    uint32_t firstQuery = 0;
+    uint32_t queryCount = 0;
+};
+SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(ResetQueryPoolCmd);
+
+struct WriteTimestampCmd {
+    snap::rhi::backend::opengl::QueryPool* queryPool = nullptr;
+    uint32_t query = 0;
+};
+SNAP_RHI_BACKEND_OPENGL_COMMANDS_TRIVIALLY_DESTRUCTIBLE_CHECK(WriteTimestampCmd);
 } // namespace snap::rhi::backend::opengl

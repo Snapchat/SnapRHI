@@ -24,11 +24,7 @@ public:
                    void* imageCreateInfoNext = nullptr,
                    void* imageAllocateInfoNext = nullptr);
     ImageViewCache(Device* vkDevice, const std::shared_ptr<snap::rhi::TextureInterop>& textureInterop);
-    ImageViewCache(Device* vkDevice,
-                   const snap::rhi::TextureCreateInfo& info,
-                   VkImage externalImage,
-                   bool ownsImage,
-                   VkImageLayout defaultLayout);
+    ImageViewCache(Device* vkDevice, const snap::rhi::TextureCreateInfo& info, VkImage externalImage, bool ownsImage);
     ~ImageViewCache() override;
 
 private:
