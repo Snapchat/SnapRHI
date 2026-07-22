@@ -299,10 +299,10 @@ private:
     size_type _capacity = N;
 
     T* inline_ptr() noexcept {
-        return reinterpret_cast<T*>(_inline_storage.data());
+        return static_cast<T*>(static_cast<void*>(_inline_storage.data()));
     }
     const T* inline_ptr() const noexcept {
-        return reinterpret_cast<const T*>(_inline_storage.data());
+        return static_cast<const T*>(static_cast<const void*>(_inline_storage.data()));
     }
 
     bool is_on_heap() const noexcept {
