@@ -18,3 +18,17 @@
     static constexpr inline bool operator == (std::underlying_type_t<E> a, E b) noexcept { return (a == (std::underlying_type<E>::type)(b)); } \
     static constexpr inline bool operator == (E a, std::underlying_type_t<E> b) noexcept { return ((std::underlying_type<E>::type)(a)) == b; }
 // clang-format on
+
+namespace snap::rhi {
+/**
+ * @brief Returns whether all bits of @p flags are set in @p value.
+ *
+ * Intended for the flag enums declared with SNAP_RHI_DEFINE_ENUM_OPS.
+ */
+template<typename E>
+    requires std::is_enum_v<E>
+constexpr bool hasFlags(E value, E flags) noexcept {
+    return (static_cast<std::underlying_type_t<E>>(value) & static_cast<std::underlying_type_t<E>>(flags)) ==
+           static_cast<std::underlying_type_t<E>>(flags);
+}
+} // namespace snap::rhi

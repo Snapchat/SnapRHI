@@ -21,10 +21,10 @@ inline bool epsilonEqual(const T& val1, const T& val2, const T& eps = T(Epsilon)
 
 constexpr bool operator==(const snap::rhi::ColorBlendStateCreateInfo& lhs,
                           const snap::rhi::ColorBlendStateCreateInfo& rhs) noexcept {
-    if (lhs.colorAttachmentsCount != rhs.colorAttachmentsCount)
+    if (lhs.colorAttachmentsBlendState.size() != rhs.colorAttachmentsBlendState.size())
         return false;
 
-    for (uint32_t i = 0; i < lhs.colorAttachmentsCount; ++i) {
+    for (uint32_t i = 0; i < lhs.colorAttachmentsBlendState.size(); ++i) {
         if (!(lhs.colorAttachmentsBlendState[i] == rhs.colorAttachmentsBlendState[i])) {
             return false;
         }
@@ -34,18 +34,18 @@ constexpr bool operator==(const snap::rhi::ColorBlendStateCreateInfo& lhs,
 
 constexpr bool operator==(const snap::rhi::VertexInputStateCreateInfo& lhs,
                           const snap::rhi::VertexInputStateCreateInfo& rhs) noexcept {
-    if (lhs.bindingsCount != rhs.bindingsCount)
+    if (lhs.bindingDescription.size() != rhs.bindingDescription.size())
         return false;
-    if (lhs.attributesCount != rhs.attributesCount)
+    if (lhs.attributeDescription.size() != rhs.attributeDescription.size())
         return false;
 
-    for (uint32_t i = 0; i < lhs.attributesCount; ++i) {
+    for (uint32_t i = 0; i < lhs.attributeDescription.size(); ++i) {
         if (!(lhs.attributeDescription[i] == rhs.attributeDescription[i])) {
             return false;
         }
     }
 
-    for (uint32_t i = 0; i < lhs.bindingsCount; ++i) {
+    for (uint32_t i = 0; i < lhs.bindingDescription.size(); ++i) {
         if (!(lhs.bindingDescription[i] == rhs.bindingDescription[i])) {
             return false;
         }
@@ -62,7 +62,7 @@ struct equal_to<snap::rhi::SamplerCreateInfo> {
         return lhs.mipFilter == rhs.mipFilter && lhs.minFilter == rhs.minFilter && lhs.magFilter == rhs.magFilter &&
                lhs.compareFunction == rhs.compareFunction && lhs.maxAnisotropy == rhs.maxAnisotropy &&
                lhs.wrapU == rhs.wrapU && lhs.wrapV == rhs.wrapV && lhs.wrapW == rhs.wrapW &&
-               snap::rhi::epsilonEqual(lhs.lodMin, lhs.lodMin) && snap::rhi::epsilonEqual(lhs.lodMax, lhs.lodMax) &&
+               snap::rhi::epsilonEqual(lhs.lodMin, rhs.lodMin) && snap::rhi::epsilonEqual(lhs.lodMax, rhs.lodMax) &&
                lhs.borderColor == rhs.borderColor && lhs.unnormalizedCoordinates == rhs.unnormalizedCoordinates &&
                lhs.anisotropyEnable == rhs.anisotropyEnable && lhs.compareEnable == rhs.compareEnable;
     }

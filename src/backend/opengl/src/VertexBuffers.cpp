@@ -29,10 +29,12 @@ void VertexBuffers::setPipeline(const RenderPipeline* renderPipeline) {
     }
 }
 
-void VertexBuffers::bind(DeviceContext* dc) {
+void VertexBuffers::bind(DeviceContext* dc, const uint32_t baseInstance) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(gl.getDevice(), "[VertexBuffers][bind]");
 
-    if (updateMask.none()) {
+    const bool baseInstanceChanged = baseInstance != appliedBaseInstance;
+
+    if (!baseInstanceChanged && updateMask.none()) {
         return;
     }
 
@@ -42,8 +44,8 @@ void VertexBuffers::bind(DeviceContext* dc) {
     const auto& info = renderPipeline->getCreateInfo();
     const auto& vertexLayout = info.vertexInputState;
 
-    assert(updateMask.size() >= vertexLayout.bindingsCount);
-    for (uint32_t i = 0; i < vertexLayout.bindingsCount; ++i) {
+    assert(updateMask.size() >= vertexLayout.bindingDescription.size());
+    for (uint32_t i = 0; i < vertexLayout.bindingDescription.size(); ++i) {
         const auto& bindingDesc = vertexLayout.bindingDescription[i];
         SNAP_RHI_VALIDATE(validationLayer,
                           buffers[bindingDesc.binding],
@@ -52,19 +54,41 @@ void VertexBuffers::bind(DeviceContext* dc) {
                           "[VertexBuffers::bind] there is no buffer with binding: %d.",
                           bindingDesc.binding);
 
-        if (!updateMask.test(i)) {
+        const bool isPerInstance = bindingDesc.inputRate == snap::rhi::VertexInputRate::PerInstance;
+        if (!updateMask.test(i) && !(baseInstanceChanged && isPerInstance)) {
+            continue;
+        }
+
+        // If a baseInstance change forces us into this branch but no buffer was bound, skip safely. The
+        // validation report above (and a programmer-error assert below) flags the missing bind.
+        if (buffers[bindingDesc.binding] == nullptr) {
             continue;
         }
 
         Buffer* vertexBuffer = snap::rhi::backend::common::smart_cast<Buffer>(buffers[bindingDesc.binding]);
 
-        const uint32_t divisor =
-            bindingDesc.inputRate == snap::rhi::VertexInputRate::PerInstance ? bindingDesc.divisor : 0;
+        const uint32_t divisor = isPerInstance ? bindingDesc.divisor : 0;
         const auto& bufferInfo = vertexDescription.bindings[bindingDesc.binding];
+
+        // Emulation works only when baseInstance aligns to divisor; non-aligned values produce
+        // (baseInstance/divisor + instanceID/divisor) instead of the correct (instanceID + baseInstance)/divisor.
+        SNAP_RHI_VALIDATE(validationLayer,
+                          baseInstance == 0 || divisor == 0 || baseInstance % divisor == 0,
+                          snap::rhi::ReportLevel::CriticalError,
+                          snap::rhi::ValidationTag::CommandBufferOp,
+                          "[OpenGL::VertexBuffers::bind] baseInstance (%u) is not a multiple of divisor (%u) for "
+                          "per-instance binding %u — emulation produces incorrect attribute sequences.",
+                          baseInstance,
+                          divisor,
+                          bindingDesc.binding);
+
+        const uint32_t baseInstanceShift =
+            (baseInstance != 0 && isPerInstance && divisor != 0) ? (baseInstance / divisor) * bindingDesc.stride : 0;
+
         for (uint32_t j = 0; j < bufferInfo.attributesCount; ++j) {
             const auto& attribInfo = bufferInfo.attributes[j];
 
-            const uint32_t attributeOffset = offsets[bindingDesc.binding] + attribInfo.offset;
+            const uint32_t attributeOffset = offsets[bindingDesc.binding] + attribInfo.offset + baseInstanceShift;
 
             const void* offset = nullptr;
             bool isVBMapped = false;
@@ -170,6 +194,7 @@ void VertexBuffers::bind(DeviceContext* dc) {
     }
 
     updateMask.reset();
+    appliedBaseInstance = baseInstance;
 }
 
 void VertexBuffers::clear() {
@@ -179,25 +204,6 @@ void VertexBuffers::clear() {
     renderPipeline = nullptr;
     isAttribEnabled.reset();
     updateMask.reset();
+    appliedBaseInstance = 0;
 }
 } // namespace snap::rhi::backend::opengl
-// TODO(vdeviatkov): We should use glVertexAttribFormat/glVertexAttribBinding/glVertexBindingDivisor for gles 3.1+
-// https://www.khronos.org/opengl/wiki/Vertex_Specification#Vertex_format
-// void glVertexAttrib*Pointer(GLuint index​, GLint size​, GLenum type​, {GLboolean normalized​,} GLsizei
-// stride​, const GLvoid * pointer​)
-//{
-//  glVertexAttrib*Format(index, size, type, {normalized,} 0);
-//  glVertexAttribBinding(index, index);
-//
-//  GLuint buffer;
-//  glGetIntegerv(GL_ARRAY_BUFFER_BINDING, buffer);
-//
-//  if(buffer == 0)
-//    glErrorOut(GL_INVALID_OPERATION); // Give an error.
-//
-//  if(stride == 0)
-//    stride = CalcStride(size, type);
-//
-//  GLintptr offset = reinterpret_cast<GLintptr>(pointer);
-//  glBindVertexBuffer(index, buffer, offset, stride);
-//}

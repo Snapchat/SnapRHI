@@ -42,6 +42,8 @@ struct Features {
     bool isTexture3DSupported = false;
     bool isTextureArraySupported = false;
     bool isInstancingSupported = false;
+    bool isIndirectDrawSupported = false;
+    bool isIndirectDrawBaseInstanceSupported = false;
     bool isDepthCubemapSupported = false;
     bool isPrimitiveRestartIndexSupported = false;
     bool isFramebufferFetchSupported = false;

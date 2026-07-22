@@ -180,7 +180,8 @@ jobs:
           INSTALLER=$(find vulkan-sdk-extract -name InstallVulkan -path "*/Contents/MacOS/*" | head -1)
           "$INSTALLER" \
             --root "$HOME/VulkanSDK/$VULKAN_SDK_VERSION" \
-            --accept-licenses --default-answer --confirm-command install
+            --accept-licenses --default-answer --confirm-command install \
+            com.lunarg.vulkan.core com.lunarg.vulkan.ios
           echo "VULKAN_SDK=$HOME/VulkanSDK/$VULKAN_SDK_VERSION/macOS" >> "$GITHUB_ENV"
 
       - name: Configure (iOS)

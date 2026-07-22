@@ -40,6 +40,22 @@ public:
     snap::rhi::BlitCommandEncoder* getBlitCommandEncoder() override;
     snap::rhi::ComputeCommandEncoder* getComputeCommandEncoder() override;
 
+    /**
+     * Resets the states and rebinds to a fresh native command buffer, so that the CommandBuffer can be reused.
+     * The previous native command buffer must have completed (or never been enqueued).
+     */
+    void reset(const snap::rhi::CommandBufferCreateInfo& info);
+
+    void reset() override {
+        if (!validateIndividualReset()) {
+            return;
+        }
+        reset(getCreateInfo());
+    }
+
+    /// Releases the CommandBuffer back to its pool: resets the states and drops the native command buffer reference.
+    void release() noexcept;
+
     Context& getContext();
 
     void setDebugLabel(std::string_view label) override;

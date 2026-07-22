@@ -146,6 +146,8 @@ snap::rhi::backend::opengl::Features Instance::buildFeatures() {
 
     features.apiVersion = gl::APIVersion::GL45;
     features.isSSBOSupported = true;
+    features.isIndirectDrawSupported = true; // glDrawArraysIndirect/glDrawElementsIndirect are core since GL 4.0
+    features.isIndirectDrawBaseInstanceSupported = true; // base-instance in indirect args is core since GL 4.2
     features.isClampToBorderSupported = true;
     features.isDiscardFramebufferSupported = true;
     features.isCopyImageSubDataSupported = true;
@@ -276,6 +278,10 @@ GLuint Instance::getProgramResourceIndex(GLuint program, GLenum programInterface
 
 void Instance::memoryBarrierByRegion(GLbitfield barriers) {
     glMemoryBarrierByRegion(barriers);
+}
+
+void Instance::memoryBarrier(GLbitfield barriers) {
+    glMemoryBarrier(barriers);
 }
 
 void Instance::dispatchCompute(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z) {

@@ -45,6 +45,38 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# LTO / Interprocedural Optimisation — enabled by the benchmark preset via
+# CMAKE_INTERPROCEDURAL_OPTIMIZATION.  We verify toolchain support here so
+# that targets can opt into IPO through CMake's target properties.
+if(CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _ipo_supported OUTPUT _ipo_output)
+    if(_ipo_supported)
+        message(STATUS "LTO/IPO enabled for all targets")
+        # CMake's INTERPROCEDURAL_OPTIMIZATION property doesn't always add
+        # compile flags for ObjC/ObjCXX with Unix Makefiles.  Scope the manual
+        # fallback to those languages and only to targets whose IPO property
+        # remains enabled, so target-level opt-outs are respected.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")
+            set(_snap_rhi_objc_ipo_flag -flto=thin)
+        elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set(_snap_rhi_objc_ipo_flag -flto)
+        endif()
+
+        if(DEFINED _snap_rhi_objc_ipo_flag)
+            add_compile_options(
+                "$<$<AND:$<BOOL:$<TARGET_PROPERTY:INTERPROCEDURAL_OPTIMIZATION>>,$<OR:$<COMPILE_LANGUAGE:OBJC>,$<COMPILE_LANGUAGE:OBJCXX>>>:${_snap_rhi_objc_ipo_flag}>"
+            )
+            add_link_options(
+                "$<$<AND:$<BOOL:$<TARGET_PROPERTY:INTERPROCEDURAL_OPTIMIZATION>>,$<OR:$<LINK_LANGUAGE:OBJC>,$<LINK_LANGUAGE:OBJCXX>>>:${_snap_rhi_objc_ipo_flag}>"
+            )
+        endif()
+    else()
+        message(WARNING "LTO/IPO requested but not supported: ${_ipo_output}")
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+    endif()
+endif()
+
 # Enable Objective-C/Objective-C++ on Apple platforms
 if(APPLE)
     enable_language(OBJC OBJCXX)
@@ -69,6 +101,7 @@ include(GNUInstallDirs)
 option(SNAP_RHI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(SNAP_RHI_BUILD_EXAMPLES "Build example applications" OFF)
 option(SNAP_RHI_BUILD_TESTS "Build unit tests (Catch2)" OFF)
+option(SNAP_RHI_BUILD_BENCHMARKS "Build CPU/GPU benchmarks (Google Benchmark)" OFF)
 option(SNAP_RHI_INSTALL "Generate CMake install rules" OFF)
 
 # ============================================================================
@@ -155,7 +188,12 @@ snap_rhi_add_packaging_modules()
 # Examples
 # ============================================================================
 if(SNAP_RHI_BUILD_EXAMPLES)
-    add_subdirectory(examples/triangle-demo-app)
+    if(SNAP_RHI_ENABLE_METAL OR SNAP_RHI_ENABLE_VULKAN OR SNAP_RHI_ENABLE_OPENGL)
+        add_subdirectory(examples/triangle-demo-app)
+    else()
+        message(WARNING "[SnapRHI] SNAP_RHI_BUILD_EXAMPLES is ON but no demo-compatible backend "
+                         "(Metal, Vulkan, or OpenGL) is enabled — skipping the triangle demo app.")
+    endif()
 endif()
 
 # ============================================================================
@@ -164,6 +202,18 @@ endif()
 if(SNAP_RHI_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+# ============================================================================
+# Benchmarks
+# ============================================================================
+if(SNAP_RHI_BUILD_BENCHMARKS)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks")
+        add_subdirectory(benchmarks)
+    else()
+        message(WARNING "[SnapRHI] SNAP_RHI_BUILD_BENCHMARKS is ON but benchmarks/ is not present "
+                         "in this checkout (internal-only, not part of the public mirror) — skipping.")
+    endif()
 endif()
 
 # ============================================================================

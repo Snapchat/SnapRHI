@@ -1,180 +1,274 @@
 # SnapRHI Unit Tests
 
-Comprehensive test suite for the SnapRHI rendering hardware interface.
-Tests run against every compile-time-enabled backend (Metal, Vulkan, OpenGL)
-from a single executable, using **Catch2 v2** as the test framework.
+Cross-platform test suite for the SnapRHI rendering hardware interface.
+A single `snap-rhi-tests` executable contains backend-facing tests plus
+API-independent tests. Backend-facing tests iterate over all compile-time-enabled
+backends (Metal, Vulkan, OpenGL) using **Catch2 v2**.
 
 ---
 
 ## Table of Contents
 
 1. [Quick Start](#quick-start)
-2. [Prerequisites](#prerequisites)
-3. [Build Configuration](#build-configuration)
-4. [Running Tests](#running-tests)
-5. [Filtering Tests](#filtering-tests)
-6. [Metal Debug Layer](#metal-debug-layer)
-7. [Vulkan Validation Layers](#vulkan-validation-layers)
-8. [Test Architecture](#test-architecture)
-9. [Directory Structure](#directory-structure)
-10. [Writing New Tests](#writing-new-tests)
-11. [Vulkan SPIR-V Shaders](#vulkan-spir-v-shaders)
+2. [Building Tests](#building-tests)
+3. [Running Tests](#running-tests)
+4. [Debugging](#debugging)
+5. [Validation & GPU Diagnostics](#validation--gpu-diagnostics)
+6. [Test Architecture](#test-architecture)
+7. [Writing New Tests](#writing-new-tests)
+8. [Vulkan SPIR-V Shaders](#vulkan-spir-v-shaders)
 
 ---
 
 ## Quick Start
 
 ```bash
-# Metal (macOS)
-cmake -B build -S . -DSNAP_RHI_BUILD_TESTS=ON -DSNAP_RHI_ENABLE_METAL=ON
-cmake --build build --target snap-rhi-tests --parallel
-ctest --test-dir build --output-on-failure
+# Configure with tests enabled (pick your backend)
+cmake --preset macos-metal -DSNAP_RHI_BUILD_TESTS=ON
 
-# Vulkan (any platform — requires Vulkan SDK)
-cmake -B build -S . -DSNAP_RHI_BUILD_TESTS=ON -DSNAP_RHI_ENABLE_VULKAN=ON
-cmake --build build --target snap-rhi-tests --parallel
-ctest --test-dir build --output-on-failure
+# Build
+cmake --build build/macos-metal --target snap-rhi-tests --parallel
 
-# OpenGL (any desktop platform)
-cmake -B build -S . -DSNAP_RHI_BUILD_TESTS=ON -DSNAP_RHI_ENABLE_OPENGL=ON
-cmake --build build --target snap-rhi-tests --parallel
-ctest --test-dir build --output-on-failure
+# Run
+ctest --test-dir build/macos-metal --output-on-failure
+```
 
-# Multiple backends at once
+Replace `macos-metal` with any preset matching your platform and desired
+backend — see `cmake --list-presets` for the full list.
+
+---
+
+## Building Tests
+
+Tests are gated behind `SNAP_RHI_BUILD_TESTS=ON` (default `OFF`).
+Append it to any existing CMake preset.
+
+### CMake Presets (Ninja / Make)
+
+```bash
+# macOS — Metal
+cmake --preset macos-metal -DSNAP_RHI_BUILD_TESTS=ON
+cmake --build build/macos-metal --target snap-rhi-tests --parallel
+
+# macOS — Vulkan (via MoltenVK)
+cmake --preset macos-vulkan -DSNAP_RHI_BUILD_TESTS=ON
+cmake --build build/macos-vulkan --target snap-rhi-tests --parallel
+
+# Linux — Vulkan
+cmake --preset linux-vulkan -DSNAP_RHI_BUILD_TESTS=ON
+cmake --build build/linux-vulkan --target snap-rhi-tests --parallel
+
+# Windows — Vulkan
+cmake --preset windows-vulkan -DSNAP_RHI_BUILD_TESTS=ON
+cmake --build build/windows-vulkan --target snap-rhi-tests --parallel
+```
+
+### Multiple Backends in One Build
+
+```bash
 cmake -B build -S . \
   -DSNAP_RHI_BUILD_TESTS=ON \
   -DSNAP_RHI_ENABLE_METAL=ON \
   -DSNAP_RHI_ENABLE_VULKAN=ON
 cmake --build build --target snap-rhi-tests --parallel
-ctest --test-dir build --output-on-failure
 ```
 
----
-
-## Prerequisites
-
-| Platform | Backend | Requirements |
-|----------|---------|-------------|
-| macOS    | Metal   | Xcode ≥ 15, macOS ≥ 14 (Apple Silicon or Intel with Metal support) |
-| macOS    | Vulkan  | Vulkan SDK ≥ 1.3 (provides MoltenVK) |
-| macOS    | OpenGL  | Built-in (deprecated on macOS, but functional for GL 4.1) |
-| Linux    | Vulkan  | `libvulkan-dev`, GPU driver with Vulkan ICD |
-| Linux    | OpenGL  | `libgl1-mesa-dev`, `libx11-dev`, plus Wayland/X11 dev packages |
-| Windows  | Vulkan  | Vulkan SDK ≥ 1.3, GPU driver with Vulkan ICD |
-| Windows  | OpenGL  | GPU driver with OpenGL ≥ 4.1 support |
-
-**Common requirements:** CMake ≥ 3.25, C++20-capable compiler, Ninja or Make.
-
-Catch2 v2.13.10 is fetched automatically via `FetchContent` if not already
-installed on the system.
-
----
-
-## Build Configuration
-
-### Core CMake Options
+### CMake Options Reference
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `SNAP_RHI_BUILD_TESTS` | `OFF` | **Must be `ON`** to build the test executable |
+| `SNAP_RHI_BUILD_TESTS` | `OFF` | Build the test executable |
 | `SNAP_RHI_ENABLE_METAL` | `OFF` | Enable Metal backend (Apple only) |
 | `SNAP_RHI_ENABLE_VULKAN` | `OFF` | Enable Vulkan backend |
 | `SNAP_RHI_ENABLE_OPENGL` | `OFF` | Enable OpenGL backend |
-| `SNAP_RHI_ENABLE_ALL_VALIDATION` | `OFF` | Turn on every validation tag + Vulkan layers + slow checks |
+| `SNAP_RHI_ENABLE_ALL_VALIDATION` | `OFF` | Master switch: all validation tags + layers + slow checks |
+| `SNAP_RHI_VULKAN_ENABLE_LAYERS` | `OFF` | Vulkan validation layers only |
 
-### Validation Options (selected)
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `SNAP_RHI_VULKAN_ENABLE_LAYERS` | `OFF` | Enable Vulkan validation layers |
-| `SNAP_RHI_ENABLE_SLOW_SAFETY_CHECKS` | `OFF` | Extra runtime checks (reduces performance) |
-| `SNAP_RHI_REPORT_LEVEL` | `warning` | Minimum log level: `all`, `debug`, `info`, `warning`, `error`, `critical_error` |
-
-See `cmake/SnapRHIOptions.cmake` for the full list of per-operation validation
-tags (e.g., `SNAP_RHI_VALIDATION_BUFFER_OP`, `SNAP_RHI_VALIDATION_RENDER_PIPELINE_OP`).
+See `cmake/SnapRHIOptions.cmake` for the full set of validation flags.
 
 ---
 
 ## Running Tests
 
-### Via CTest (recommended)
+### CTest
 
 ```bash
-ctest --test-dir build --output-on-failure
+ctest --test-dir build/macos-metal --output-on-failure
 ```
 
-Useful CTest flags:
+| Flag | Effect |
+|------|--------|
+| `--output-on-failure` | Show stdout/stderr only for failures |
+| `--verbose` | Show all output |
+| `--timeout 120` | Kill hangs after 120 s |
+| `-R <regex>` | Run CTest names matching the pattern |
 
-| Flag | Purpose |
-|------|---------|
-| `--output-on-failure` | Print stdout/stderr only for failing tests |
-| `--verbose` | Print all test output |
-| `--timeout 120` | Kill tests that hang beyond 120 seconds |
-| `-R <regex>` | Only run tests whose CTest name matches the regex |
-
-### Direct executable
+### Direct Executable
 
 ```bash
-./build/tests/snap-rhi-tests                    # run all
-./build/tests/snap-rhi-tests --list-tests       # list every test case
-./build/tests/snap-rhi-tests --list-tags        # list all tags
-```
-
----
-
-## Filtering Tests
-
-The test executable accepts all standard **Catch2 v2** CLI options.
-
-### By test name (substring match)
-
-```bash
-./build/tests/snap-rhi-tests "RenderCommandEncoder — Basic draw call"
+./build/macos-metal/tests/snap-rhi-tests                          # all tests
+./build/macos-metal/tests/snap-rhi-tests "Buffer — Creation and lifecycle" # name filter
+./build/macos-metal/tests/snap-rhi-tests "[api][buffer]"           # tag filter
+./build/macos-metal/tests/snap-rhi-tests --list-tests              # list cases
+./build/macos-metal/tests/snap-rhi-tests --list-tags               # list tags
 ```
 
 ---
 
-## Metal Debug Layer
+## Debugging
 
-Apple's Metal debug layer provides GPU-side validation similar to Vulkan
-validation layers.  Enable it via environment variables:
+### Xcode (macOS / iOS)
+
+Generate an Xcode project, add tests, and debug with full GPU tooling:
+
+```bash
+cmake --preset macos-xcode-metal-demo -DSNAP_RHI_BUILD_TESTS=ON
+open build/macos-xcode-metal-demo/snap-rhi.xcodeproj
+```
+
+1. Select the **`snap-rhi-tests`** scheme (or create one targeting the test executable).
+2. **⌘R** to run, **⌘Y** to run with breakpoints.
+3. Edit Scheme → Run → Arguments to pass Catch2 filters (e.g. `"[api][buffer]"`).
+4. Edit Scheme → Run → Diagnostics → **Metal Validation** for GPU-side error checking.
+5. For Vulkan via MoltenVK: add `VK_ICD_FILENAMES` and `VK_DRIVER_FILES` in
+   the scheme's Environment Variables.
+
+> Xcode presets: `macos-xcode-metal-demo`, `macos-xcode-vulkan-demo`, `macos-xcode-opengl-demo`,
+> `ios-xcode-metal-demo`, `ios-xcode-vulkan-demo`.
+
+For iOS CLI builds, Xcode treats `snap-rhi-tests` as an app bundle and requires
+bundle/signing settings. For an unsigned local build, pass them explicitly:
+
+```bash
+xcodebuild \
+  -project build/ios-xcode-metal-demo/snap-rhi.xcodeproj \
+  -scheme snap-rhi-tests \
+  -configuration Debug \
+  -sdk iphoneos \
+  CODE_SIGNING_ALLOWED=NO \
+  PRODUCT_BUNDLE_IDENTIFIER=com.snap.snaprhi.tests \
+  build
+```
+
+If you are debugging on a device, use your development team/signing settings
+instead of `CODE_SIGNING_ALLOWED=NO`.
+
+For iOS Vulkan presets, install the LunarG Vulkan SDK iOS component and set
+`VULKAN_SDK` to the SDK's macOS directory. The configure step expects:
+
+```text
+${VULKAN_SDK}/../iOS/lib/vulkan.framework
+```
+
+### VS Code
+
+Prerequisites: **CMake Tools**, **C/C++**, and **CodeLLDB** extensions.
+
+1. Open the workspace root. CMake Tools auto-detects presets from `CMakePresets.json`.
+2. Select a preset from the status bar, then add `-DSNAP_RHI_BUILD_TESTS=ON` in
+   Settings → `cmake.configureArgs`.
+3. Build the `snap-rhi-tests` target (**⌘⇧B** → select target).
+4. Add a launch configuration to `.vscode/launch.json`:
+
+```jsonc
+{
+    "name": "Debug Tests — Metal",
+    "type": "lldb",                           // "cppdbg" on Linux, "cppvsdbg" on Windows
+    "request": "launch",
+    "program": "${workspaceFolder}/build/macos-metal/tests/snap-rhi-tests",
+    "args": ["[api][buffer]"],                // optional Catch2 filter
+    "cwd": "${workspaceFolder}",
+    "env": {
+        "MTL_DEBUG_LAYER": "1"                // optional: Metal validation
+    }
+}
+```
+
+5. **F5** to launch the debugger.
+
+### CLion
+
+1. **File → Open** the repository root. CLion reads `CMakePresets.json` automatically.
+2. In **Settings → Build → CMake**, select a preset and add `-DSNAP_RHI_BUILD_TESTS=ON`
+   to **CMake options**.
+3. Select `snap-rhi-tests` from the Run Configurations dropdown.
+4. **⌃D** (macOS) / **Shift+F9** (Linux/Windows) to debug.
+5. Set Catch2 arguments via **Run → Edit Configurations → Program arguments**.
+6. For Vulkan on macOS, add `VK_ICD_FILENAMES`, `DYLD_LIBRARY_PATH`, and
+   `VK_DRIVER_FILES` in the configuration's Environment variables.
+
+### Visual Studio (Windows)
+
+**Option A — Open as CMake project:**
+
+1. **File → Open → Folder** → select the repo root.
+2. Visual Studio reads `CMakePresets.json` — pick a preset (e.g. `windows-vulkan`).
+3. Add `-DSNAP_RHI_BUILD_TESTS=ON` in **CMake Settings**.
+4. Right-click `snap-rhi-tests` in Solution Explorer → **Set as Startup Item**.
+5. **F5** to debug.
+
+**Option B — Generate a `.sln`:**
+
+```powershell
+cmake --preset windows-vs-vulkan-demo -DSNAP_RHI_BUILD_TESTS=ON
+start build\windows-vs-vulkan-demo\snap-rhi.sln
+```
+
+Right-click `snap-rhi-tests` → **Set as Startup Project** → **F5**.
+
+In both cases, set Catch2 arguments under **Debugging → Command Arguments** in the
+project properties.
+
+---
+
+## Validation & GPU Diagnostics
+
+### Metal Debug Layer
 
 ```bash
 MTL_DEBUG_LAYER=1 \
 MTL_DEBUG_LAYER_ERROR_MODE=assert \
 MTL_DEBUG_LAYER_WARNING_MODE=nslog \
-  ./build/tests/snap-rhi-tests
+  ./build/macos-metal/tests/snap-rhi-tests
 ```
 
-| Variable | Values | Recommendation |
-|----------|--------|----------------|
-| `MTL_DEBUG_LAYER` | `0` / `1` | Set to `1` during development |
-| `MTL_DEBUG_LAYER_ERROR_MODE` | `assert` / `nslog` / `ignore` | Use `assert` — fails immediately on Metal errors |
-| `MTL_DEBUG_LAYER_WARNING_MODE` | `assert` / `nslog` / `ignore` | Use `nslog` (see note below) |
+| Variable | Values | Recommended |
+|----------|--------|-------------|
+| `MTL_DEBUG_LAYER` | `0` / `1` | `1` during development |
+| `MTL_DEBUG_LAYER_ERROR_MODE` | `assert` / `nslog` / `ignore` | `assert` |
+| `MTL_DEBUG_LAYER_WARNING_MODE` | `assert` / `nslog` / `ignore` | `nslog` |
 
----
+In Xcode: Edit Scheme → Run → Diagnostics → **Metal Validation**.
 
-## Vulkan Validation Layers
-
-Enable Vulkan validation layers for detailed GPU-side error reporting:
+### Vulkan Validation Layers
 
 ```bash
-cmake -B build -S . \
+cmake --preset macos-vulkan \
   -DSNAP_RHI_BUILD_TESTS=ON \
-  -DSNAP_RHI_ENABLE_VULKAN=ON \
   -DSNAP_RHI_VULKAN_ENABLE_LAYERS=ON
-cmake --build build --target snap-rhi-tests --parallel
-./build/tests/snap-rhi-tests
+cmake --build build/macos-vulkan --target snap-rhi-tests --parallel
+./build/macos-vulkan/tests/snap-rhi-tests
 ```
+
+### Enable Everything at Once
+
+```bash
+cmake --preset macos-metal \
+  -DSNAP_RHI_BUILD_TESTS=ON \
+  -DSNAP_RHI_ENABLE_ALL_VALIDATION=ON
+```
+
+This activates all validation tags, Vulkan layers, slow safety checks, full
+logging, and `SNAP_RHI_REPORT_LEVEL=all`.
 
 ---
 
 ## Test Architecture
 
-### Multi-Backend Execution Model
+### Multi-Backend Execution
 
-Each `TEST_CASE` iterates over all **compile-time-enabled backends**.  The
-pattern looks like this:
+Backend-facing test cases use the harness to iterate over every compiled-in
+backend:
 
 ```cpp
 TEST_CASE("Buffer — Creation and lifecycle", "[api][buffer]") {
@@ -183,111 +277,55 @@ TEST_CASE("Buffer — Creation and lifecycle", "[api][buffer]") {
         if (!ctx) continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
-            // Test body — ctx->device, ctx->commandQueue are ready
+            // ctx->device, ctx->commandQueue and ctx->commandPool are ready
         }
     }
 }
 ```
 
-- `getAvailableAPIs()` returns the APIs compiled in (e.g., `{Metal}` or `{Metal, Vulkan}`).
-- `createTestContext(api)` creates a GPU device for the backend, returns
-  `std::nullopt` if the backend is unavailable at runtime (e.g., no Vulkan ICD).
-- `SNAP_RHI_TEST_BACKEND_SECTION(name)` opens a Catch2 `DYNAMIC_SECTION` and
-  logs the test + backend name once.
+| Component | Role |
+|-----------|------|
+| `getAvailableAPIs()` | Returns backends enabled at compile time |
+| `createTestContext(api)` | Creates a GPU device; returns `std::nullopt` if unavailable at runtime |
+| `SNAP_RHI_TEST_BACKEND_SECTION` | Opens a Catch2 `DYNAMIC_SECTION` per backend |
 
-This means a single test case may produce multiple sub-sections (one per
-backend), and the same assertion is verified against every available GPU API.
+### Test Harness
 
-### Test Harness Components
+| Header | Purpose |
+|--------|---------|
+| `TestHarness/DeviceTestFixture.h` | Context creation, API enumeration, backend section macro |
+| `TestHarness/ShaderHelper.h` | Per-backend shader module factories |
+| `TestHarness/ShaderSources.h` | Embedded GLSL / MSL source strings |
+| `TestHarness/ReadbackHelper.h` | GPU → CPU pixel readback utilities |
 
-| File | Purpose |
-|------|---------|
-| `TestHarness/DeviceTestFixture.h` | `createTestContext()`, `getAvailableAPIs()`, `SNAP_RHI_TEST_BACKEND_SECTION` macro |
-| `TestHarness/ShaderHelper.h` | `createPassthroughShaders()`, `createFillShaders()`, `createComputeShaders()` — returns compiled shader modules per-backend |
-| `TestHarness/ShaderSources.h` | Embedded GLSL/MSL shader source strings |
-| `TestHarness/ReadbackHelper.h` | GPU → CPU pixel read-back utilities for verifying rendered output |
+### Shader Pipeline
 
-### Shader System
-
-| Backend | Shader Format | Source |
-|---------|---------------|--------|
-| Metal | MSL source code | Compiled at runtime via shader library API; sources in `ShaderSources.h` |
-| Vulkan | Pre-compiled SPIR-V | Compiled from GLSL at build time (or pre-generated fallback `generated/VulkanSPIRV.h`) |
-| OpenGL | GLSL source code | Compiled at runtime; sources in `ShaderSources.h` |
-
----
-
-## Directory Structure
-
-```
-tests/
-├── CMakeLists.txt                    # Test build configuration
-├── README.md                         # This file
-├── cmake/
-│   └── CompileVulkanShaders.cmake    # CMake module: GLSL → SPIR-V at build time
-├── generated/
-│   └── VulkanSPIRV.h                 # Pre-generated SPIR-V fallback header
-├── scripts/
-│   └── compile_vulkan_shaders.sh     # Manual SPIR-V regeneration script
-├── shaders/
-│   ├── metal/                        # Metal shader sources (if any external)
-│   ├── opengl/                       # OpenGL shader sources (if any external)
-│   └── vulkan/                       # Vulkan GLSL sources
-│       ├── passthrough.vert
-│       ├── passthrough.frag
-│       ├── fill.vert
-│       ├── fill.frag
-│       └── compute_fill.comp
-└── src/
-    ├── main.cpp                      # Catch2 entry point (non-Apple platforms)
-    ├── main_apple.mm                 # Catch2 entry point (Apple — @autoreleasepool)
-    ├── API/                          # Core API tests
-    │   ├── BufferTest.cpp
-    │   ├── CommandBufferTest.cpp
-    │   ├── DescriptorSetTest.cpp
-    │   ├── DeviceTest.cpp
-    │   ├── PipelineCacheTest.cpp
-    │   ├── QueryPoolTest.cpp
-    │   ├── SamplerTest.cpp
-    │   ├── SynchronizationTest.cpp
-    │   └── TextureTest.cpp
-    ├── Blit/                         # Blit encoder tests
-    │   └── BlitCommandEncoderTest.cpp
-    ├── Compute/                      # Compute encoder tests
-    │   └── ComputeCommandEncoderTest.cpp
-    ├── Rendering/                    # Render pipeline and encoder tests
-    │   ├── RenderCommandEncoderTest.cpp
-    │   └── RenderPipelineTest.cpp
-    └── TestHarness/                  # Shared test infrastructure
-        ├── DeviceTestFixture.h
-        ├── ReadbackHelper.h
-        ├── ShaderHelper.h
-        └── ShaderSources.h
-```
+| Backend | Format | Source |
+|---------|--------|--------|
+| Metal | MSL | Compiled at runtime; strings in `ShaderSources.h` |
+| Vulkan | SPIR-V | Compiled from GLSL at build time (fallback: `tests/generated/VulkanSPIRV.h`) |
+| OpenGL | GLSL | Compiled at runtime; strings in `ShaderSources.h` |
 
 ---
 
 ## Writing New Tests
 
-### 1. Create a test file
+1. **Create a `.cpp` file** in the appropriate `src/` subdirectory:
+   - `API/` — resource creation, lifecycle, queries
+   - `Blit/` — buffer/texture transfers
+   - `Compute/` — compute dispatch
+   - `Rendering/` — render pipeline, draw calls, framebuffer operations
 
-Place it in the appropriate subdirectory under `src/`:
+   `CMakeLists.txt` uses `GLOB_RECURSE`; new files are picked up on the next
+   configure — no manual registration needed.
 
-- `API/` — resource creation, lifecycle, queries
-- `Blit/` — buffer/texture transfer operations
-- `Compute/` — compute pipeline and dispatch
-- `Rendering/` — render pipeline, draw calls, framebuffer operations
-
-The `CMakeLists.txt` uses `file(GLOB_RECURSE)`, so new `.cpp` files are picked
-up automatically on the next configure.
-
-### 2. Use the standard test pattern
+2. **Follow the standard pattern:**
 
 ```cpp
 #include <catch2/catch.hpp>
 #include "TestHarness/DeviceTestFixture.h"
 
-TEST_CASE("MyResource — Description of behavior", "[api][my-tag]") {
+TEST_CASE("MyResource — Expected behavior", "[api][my-tag]") {
     for (auto api : test_harness::getAvailableAPIs()) {
         auto ctx = test_harness::createTestContext(api);
         if (!ctx) continue;
@@ -295,70 +333,49 @@ TEST_CASE("MyResource — Description of behavior", "[api][my-tag]") {
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             auto& device = ctx->device;
             auto* queue  = ctx->commandQueue;
+            // Command buffers are allocated from the shared context pool:
+            // device->createCommandBuffer({.commandPool = ctx->commandPool.get()})
 
-            // --- Test logic ---
             REQUIRE(device != nullptr);
 
-            // Use SECTION for sub-cases:
-            SECTION("Sub-behavior A") {
-                // ...
-                CHECK(result == expected);
-            }
-
-            SECTION("Sub-behavior B") {
-                // ...
-                REQUIRE(other == expected);
-            }
+            SECTION("Sub-case A") { CHECK(result == expected); }
+            SECTION("Sub-case B") { REQUIRE(other == expected); }
         }
     }
 }
 ```
 
-### 3. Add shaders (if needed)
+3. **Add shaders** (if needed):
+   - **Metal / OpenGL:** add source strings to `ShaderSources.h`, expose via `ShaderHelper.h`.
+   - **Vulkan:** add GLSL files to `tests/shaders/vulkan/`, then regenerate the
+     fallback: `tests/scripts/compile_vulkan_shaders.sh`.
+     Commit `tests/generated/VulkanSPIRV.h` so builds without `glslc` still work.
 
-- **Metal / OpenGL:** Add source strings to `TestHarness/ShaderSources.h` and
-  create a helper in `TestHarness/ShaderHelper.h`.
-- **Vulkan:** Add `.vert`/`.frag`/`.comp` GLSL files to `shaders/vulkan/`,
-  then regenerate the fallback header:
+4. **Assertion reference:**
 
-  ```bash
-  tests/scripts/compile_vulkan_shaders.sh
-  ```
-
-  The header at `generated/VulkanSPIRV.h` should be committed so builds
-  without `glslc` still work.
-
-### 4. Use assertions correctly
-
-| Macro | When to use |
-|-------|-------------|
-| `REQUIRE(expr)` | Critical check — test aborts on failure |
-| `CHECK(expr)` | Non-critical check — test continues on failure, reports at end |
-| `REQUIRE_FALSE(expr)` | Assert that expression is false (critical) |
-| `REQUIRE_NOTHROW(expr)` | Assert no exception is thrown |
+| Macro | Behavior |
+|-------|-----------|
+| `REQUIRE(expr)` | Aborts on failure |
+| `CHECK(expr)` | Reports failure, continues |
+| `REQUIRE_FALSE(expr)` | Asserts false (aborts) |
+| `REQUIRE_NOTHROW(expr)` | Asserts no exception |
 
 ---
 
 ## Vulkan SPIR-V Shaders
 
-Vulkan tests require pre-compiled SPIR-V bytecode. Two mechanisms ensure
-shaders are always available:
+Vulkan tests need pre-compiled SPIR-V bytecode. Two mechanisms keep shaders
+available in any build environment:
 
-### Build-time compilation (preferred)
+1. **Build-time compilation** — if `glslc` (Vulkan SDK) is on `PATH`, CMake
+   compiles `tests/shaders/vulkan/*.{vert,frag,comp}` and writes
+   `build/<preset>/tests/generated/VulkanSPIRV.h`.
+2. **Checked-in fallback** — when `glslc` is absent, CMake uses
+   `tests/generated/VulkanSPIRV.h` directly.
 
-If `glslc` (from the Vulkan SDK) is on `PATH`, CMake compiles the GLSL shaders
-in `shaders/vulkan/` at build time and generates a header at
-`build/generated/VulkanSPIRV.h`.
-
-### Pre-generated fallback
-
-When `glslc` is not available, CMake falls back to the checked-in header at
-`generated/VulkanSPIRV.h`.
-
-**To regenerate the fallback header after modifying shaders:**
+**Regenerate after modifying shaders** (requires Vulkan SDK `glslc` on `PATH`):
 
 ```bash
-# Requires glslc on PATH
 tests/scripts/compile_vulkan_shaders.sh
 git add tests/generated/VulkanSPIRV.h
 ```

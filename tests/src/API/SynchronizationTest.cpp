@@ -7,21 +7,23 @@
 //
 
 #include "TestHarness/DeviceTestFixture.h"
+#include "snap/rhi/BlitCommandEncoder.hpp"
 #include "snap/rhi/Buffer.hpp"
 #include "snap/rhi/CommandBuffer.hpp"
-#include "snap/rhi/BlitCommandEncoder.hpp"
 #include "snap/rhi/Fence.hpp"
 #include "snap/rhi/Semaphore.hpp"
 #include <catch2/catch.hpp>
 #include <cstring>
 
-#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() || SNAP_RHI_OS_ANDROID()
+#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() ||                  \
+    SNAP_RHI_OS_ANDROID()
 
 TEST_CASE("Fence — Creation and lifecycle", "[api][sync][fence]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             SECTION("Create fence") {
@@ -41,7 +43,6 @@ TEST_CASE("Fence — Creation and lifecycle", "[api][sync][fence]") {
             }
 
             SECTION("Submit work with fence and wait") {
-
                 snap::rhi::FenceCreateInfo fenceInfo{};
                 auto fence = ctx->device->createFence(fenceInfo);
                 REQUIRE(fence != nullptr);
@@ -49,7 +50,7 @@ TEST_CASE("Fence — Creation and lifecycle", "[api][sync][fence]") {
                 // Create a small buffer copy to generate GPU work
                 snap::rhi::BufferCreateInfo bufInfo{};
                 bufInfo.bufferUsage = snap::rhi::BufferUsage::CopySrc | snap::rhi::BufferUsage::CopyDst |
-                                     snap::rhi::BufferUsage::TransferSrc | snap::rhi::BufferUsage::TransferDst;
+                                      snap::rhi::BufferUsage::TransferSrc | snap::rhi::BufferUsage::TransferDst;
                 bufInfo.memoryProperties =
                     snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
                 bufInfo.size = 256;
@@ -68,7 +69,7 @@ TEST_CASE("Fence — Creation and lifecycle", "[api][sync][fence]") {
                 }
 
                 // Record and submit copy
-                auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+                auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
                 {
                     auto* blit = cmdBuf->getBlitCommandEncoder();
                     blit->beginEncoding();
@@ -114,10 +115,10 @@ TEST_CASE("Semaphore — Creation", "[api][sync][semaphore]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
-
             SECTION("Create semaphore") {
                 snap::rhi::SemaphoreCreateInfo semInfo{};
                 auto semaphore = ctx->device->createSemaphore(semInfo);
@@ -125,7 +126,6 @@ TEST_CASE("Semaphore — Creation", "[api][sync][semaphore]") {
             }
 
             SECTION("Signal and wait across submits") {
-
                 snap::rhi::SemaphoreCreateInfo semInfo{};
                 auto semaphore = ctx->device->createSemaphore(semInfo);
                 REQUIRE(semaphore != nullptr);
@@ -133,7 +133,7 @@ TEST_CASE("Semaphore — Creation", "[api][sync][semaphore]") {
                 // Create two command buffers: first signals, second waits
                 snap::rhi::BufferCreateInfo bufInfo{};
                 bufInfo.bufferUsage = snap::rhi::BufferUsage::CopySrc | snap::rhi::BufferUsage::CopyDst |
-                                     snap::rhi::BufferUsage::TransferSrc | snap::rhi::BufferUsage::TransferDst;
+                                      snap::rhi::BufferUsage::TransferSrc | snap::rhi::BufferUsage::TransferDst;
                 bufInfo.memoryProperties =
                     snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
                 bufInfo.size = 64;
@@ -142,7 +142,7 @@ TEST_CASE("Semaphore — Creation", "[api][sync][semaphore]") {
                 auto buf2 = ctx->device->createBuffer(bufInfo);
 
                 // First submit: signal the semaphore
-                auto cmd1 = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+                auto cmd1 = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
                 {
                     auto* blit = cmd1->getBlitCommandEncoder();
                     blit->beginEncoding();
@@ -154,11 +154,10 @@ TEST_CASE("Semaphore — Creation", "[api][sync][semaphore]") {
                 snap::rhi::Semaphore* signalSems[] = {semaphore.get()};
                 snap::rhi::CommandBuffer* bufs1[] = {cmd1.get()};
                 ctx->commandQueue->submitCommands(
-                    {}, {}, bufs1, signalSems,
-                    snap::rhi::CommandBufferWaitType::DoNotWait, nullptr);
+                    {}, {}, bufs1, signalSems, snap::rhi::CommandBufferWaitType::DoNotWait, nullptr);
 
                 // Second submit: wait on the semaphore
-                auto cmd2 = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+                auto cmd2 = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
                 {
                     auto* blit = cmd2->getBlitCommandEncoder();
                     blit->beginEncoding();
@@ -171,8 +170,7 @@ TEST_CASE("Semaphore — Creation", "[api][sync][semaphore]") {
                 snap::rhi::PipelineStageBits waitStages[] = {snap::rhi::PipelineStageBits::TransferBit};
                 snap::rhi::CommandBuffer* bufs2[] = {cmd2.get()};
                 ctx->commandQueue->submitCommands(
-                    waitSems, waitStages, bufs2, {},
-                    snap::rhi::CommandBufferWaitType::WaitUntilCompleted, nullptr);
+                    waitSems, waitStages, bufs2, {}, snap::rhi::CommandBufferWaitType::WaitUntilCompleted, nullptr);
             }
         }
     }

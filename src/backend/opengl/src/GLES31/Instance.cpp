@@ -32,6 +32,10 @@ snap::rhi::backend::opengl::Features Instance::buildFeatures(gl::APIVersion real
 
     features.apiVersion = gl::APIVersion::GLES31;
     features.isSSBOSupported = true;
+    features.isIndirectDrawSupported = true; // glDrawArraysIndirect/glDrawElementsIndirect are core since GLES 3.1
+    // base-instance in indirect args is not core in any GLES version; extension-gated.
+    features.isIndirectDrawBaseInstanceSupported =
+        snap::rhi::backend::opengl::isExtensionSupported(glExtensionsList, "GL_EXT_base_instance");
     features.isTextureParameterSupported = true;
 
     // https://en.wikipedia.org/wiki/OpenGL_Shading_Language
@@ -83,8 +87,20 @@ void Instance::memoryBarrierByRegion(GLbitfield barriers) {
     glMemoryBarrierByRegion(barriers);
 }
 
+void Instance::memoryBarrier(GLbitfield barriers) {
+    glMemoryBarrier(barriers);
+}
+
 void Instance::dispatchCompute(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z) {
     glDispatchCompute(num_groups_x, num_groups_y, num_groups_z);
+}
+
+void Instance::drawArraysIndirect(GLenum mode, const void* indirect) {
+    glDrawArraysIndirect(mode, indirect);
+}
+
+void Instance::drawElementsIndirect(GLenum mode, GLenum type, const void* indirect) {
+    glDrawElementsIndirect(mode, type, indirect);
 }
 
 void Instance::getTexLevelParameteriv(GLenum target, GLint level, GLenum pname, GLint* params) {

@@ -73,7 +73,7 @@ ShaderModule::ShaderModule(Device* glesDevice,
                            const snap::rhi::ShaderStage shaderStage,
                            std::string_view src,
                            bool doesShaderContainUniformsOnly)
-    : snap::rhi::ShaderModule(glesDevice, {.shaderStage = shaderStage}),
+    : snap::rhi::ShaderModule(glesDevice, shaderStage),
       gl(glesDevice->getOpenGL()),
       doesShaderContainUniformsOnly(doesShaderContainUniformsOnly) {
     source.fill("");

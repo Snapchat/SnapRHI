@@ -11,5 +11,9 @@ Texture::Texture(snap::rhi::backend::common::Device* device, const TextureCreate
     : snap::rhi::Texture(device, info) {}
 
 Texture::Texture(snap::rhi::backend::common::Device* device, const snap::rhi::TextureViewCreateInfo& info)
-    : snap::rhi::Texture(device, info.texture->getCreateInfo()) {}
+    : snap::rhi::Texture(device, info.texture->getCreateInfo()), ownsTextureMemory(false) {}
+
+uint64_t Texture::getGPUMemoryUsage() const {
+    return ownsTextureMemory ? snap::rhi::Texture::getGPUMemoryUsage() : 0;
+}
 } // namespace snap::rhi::backend::noop

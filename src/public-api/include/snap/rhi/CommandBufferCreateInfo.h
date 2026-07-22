@@ -8,51 +8,44 @@
 
 #pragma once
 
-#include "snap/rhi/Enums.h"
 #include <compare>
 
 namespace snap::rhi {
-class CommandQueue;
+class CommandPool;
 
 /**
- * @brief Describes how to create an `snap::rhi::CommandBuffer`.
+ * @brief Describes how to create a `snap::rhi::CommandBuffer`.
  *
  * This struct is passed to `snap::rhi::Device::createCommandBuffer()`.
  *
- * ## Queue association
- * `commandQueue` indicates which queue the command buffer is intended to be submitted on.
- * Some backends use this pointer to allocate backend-native command buffer objects from the queue (e.g., Vulkan command
- * pools).
+ * ## Pool allocation
+ * Command buffers are always allocated from a `snap::rhi::CommandPool`: `commandPool` provides the recording
+ * resources, which return to the pool after the command buffer's final reference is released. In retained mode, an
+ * in-flight submission may hold that reference until GPU completion. The pool also determines the queue the command
+ * buffer must be submitted on (`CommandPoolCreateInfo::commandQueue`).
  *
  * ## Resource retention model
- * `commandBufferCreateFlags` can control how SnapRHI retains resources referenced during command encoding.
- * The primary performance-related flag is `CommandBufferCreateFlags::UnretainedResources`.
- *
- * When `UnretainedResources` is enabled, SnapRHI may avoid retaining references to resources used by the command
- * buffer (buffers/textures/descriptor pools, etc.) to reduce CPU overhead and allocation pressure. In this mode, the
- * application is responsible for ensuring that all referenced resources remain alive (and not destroyed) until GPU
- * execution has completed.
- *
- * Backend notes:
- * - The common implementation uses this flag to select the `ResourceResidencySet` retention mode.
- * - Command queues may skip submission tracking / fence creation when resources are unretained.
+ * The owning pool's `CommandPoolCreateFlags::UnretainedResources` setting determines whether SnapRHI retains the
+ * command buffer and resources referenced during encoding. All command buffers from one pool use the same policy. In
+ * unretained mode, the application must keep the command buffer and every referenced resource alive until all GPU work
+ * submitted with that command buffer has completed.
  *
  * @warning Misuse can result in use-after-free on the GPU.
  */
 struct CommandBufferCreateInfo {
     /**
-     * @brief Command buffer creation flags.
+     * @brief Pool the command buffer's recording resources are allocated from.
      *
-     * @see snap::rhi::CommandBufferCreateFlags
-     */
-    snap::rhi::CommandBufferCreateFlags commandBufferCreateFlags = snap::rhi::CommandBufferCreateFlags::None;
-
-    /**
-     * @brief Queue this command buffer is intended to be submitted on.
+     * Allocation may fail — `Device::createCommandBuffer()` returns `nullptr` — if the pool has no available command
+     * buffer (see `CommandPoolCreateInfo::maxCommandBuffers`).
      *
-     * @warning Must not be `nullptr` for backends that require a queue to allocate backend-native command buffers.
+     * @warning Must not be `nullptr`.
+     *
+     * @warning Lifetime
+     * The application must keep the pool alive until every command buffer allocated from it has been released and its
+     * GPU work has completed.
      */
-    CommandQueue* commandQueue = nullptr;
+    CommandPool* commandPool = nullptr;
 
     constexpr friend auto operator<=>(const CommandBufferCreateInfo&,
                                       const CommandBufferCreateInfo&) noexcept = default;

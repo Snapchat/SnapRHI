@@ -17,14 +17,30 @@
 
 namespace snap::rhi {
 /**
+ * @brief Whether @p descriptorType can be used as a bindless descriptor array.
+ * @see Capabilities::bindlessSupport
+ */
+[[nodiscard]] constexpr bool isBindlessSupported(snap::rhi::BindlessSupportBits bindlessSupport,
+                                                 snap::rhi::DescriptorType descriptorType) noexcept {
+    return (bindlessSupport & snap::rhi::toBindlessSupportBit(descriptorType)) != snap::rhi::BindlessSupportBits::None;
+}
+
+/**
+ * @brief Whether every flag in @p requested is available on bindless bindings.
+ * @see Capabilities::bindlessBindingFlags
+ */
+[[nodiscard]] constexpr bool areBindingFlagsSupported(snap::rhi::DescriptorBindingFlags supported,
+                                                      snap::rhi::DescriptorBindingFlags requested) noexcept {
+    return (requested & ~supported) == snap::rhi::DescriptorBindingFlags::None;
+}
+
+/**
  * @brief Returns the number of array layers for a texture described by @p info.
  *
  * @param info Texture creation info.
  * @return Number of array layers.
  *
- * @note Backend usage:
- * - Metal uses this value to set `MTLTextureDescriptor.arrayLength`.
- * - For non-array texture types this returns 1.
+ * @note For non-array texture types this returns 1.
  */
 uint32_t getArrayLevelCount(const TextureCreateInfo& info);
 
@@ -34,21 +50,22 @@ uint32_t getArrayLevelCount(const TextureCreateInfo& info);
  * @param info Texture creation info.
  * @return `true` if width/height/depth are powers of two.
  *
- * @note Used by OpenGL to decide whether NPOT sampler restrictions apply for a given texture.
+ * @note Non-power-of-two textures may be subject to sampler addressing restrictions; see
+ * `Capabilities::isNPOTWrapModeSupported`.
  */
 bool isSizePowerOfTwo(const TextureCreateInfo& info);
 
 /**
  * @brief Computes the logical extent of a given mip level.
  *
- * Computes `max(1, size >> mipLevel)` for each dimension, with backend-friendly adjustments for array/cubemap types.
+ * Computes `max(1, size >> mipLevel)` for each dimension, with adjustments for array/cubemap types.
  *
  * @param sourceSize Base level (mip 0) extent.
  * @param textureType Texture type.
  * @param mipmapLevel Mip level to compute (0 == base level).
  * @return Extent for the given mip.
  *
- * @note Semantics in this codebase:
+ * @note Semantics:
  * - For `Texture2DArray`, `depth` (array layer count) is kept equal to the original `sourceSize.depth`.
  * - For `TextureCubemap`, `depth` is treated as array size and the function returns `sourceSize.depth * 6`.
  */
@@ -116,6 +133,32 @@ constexpr uint32_t numChannels(const snap::rhi::PixelFormat format) {
         case snap::rhi::PixelFormat::ETC2_R8G8B8A8_sRGB:
         case snap::rhi::PixelFormat::ASTC_4x4_Unorm:
         case snap::rhi::PixelFormat::ASTC_4x4_sRGB:
+        case snap::rhi::PixelFormat::ASTC_5x4_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x4_sRGB:
+        case snap::rhi::PixelFormat::ASTC_5x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_6x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_6x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x8_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x8_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x10_sRGB:
+        case snap::rhi::PixelFormat::ASTC_12x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x10_sRGB:
+        case snap::rhi::PixelFormat::ASTC_12x12_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x12_sRGB:
         case snap::rhi::PixelFormat::R8G8B8A8Srgb:
         case snap::rhi::PixelFormat::R8G8B8A8Snorm:
         case snap::rhi::PixelFormat::R8G8B8A8Unorm:
@@ -155,6 +198,32 @@ constexpr bool isCompressedFormat(const snap::rhi::PixelFormat format) {
         case snap::rhi::PixelFormat::ETC2_R8G8B8A8_sRGB:
         case snap::rhi::PixelFormat::ASTC_4x4_Unorm:
         case snap::rhi::PixelFormat::ASTC_4x4_sRGB:
+        case snap::rhi::PixelFormat::ASTC_5x4_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x4_sRGB:
+        case snap::rhi::PixelFormat::ASTC_5x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_6x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_6x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x8_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x8_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x10_sRGB:
+        case snap::rhi::PixelFormat::ASTC_12x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x10_sRGB:
+        case snap::rhi::PixelFormat::ASTC_12x12_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x12_sRGB:
             return true;
         default:
             return false;
@@ -300,8 +369,6 @@ constexpr uint32_t getAttributeByteSize(const snap::rhi::VertexAttributeFormat f
  * @param format Pixel format.
  * @return Bytes per row (or bytes per block-row for compressed formats).
  *
- * @note Used by Metal/OpenGL/Vulkan upload/copy code paths where APIs require a `bytesPerRow`/`sourceBytesPerRow`
- * value.
  * @warning Depth formats with undefined size are not supported and will throw.
  */
 uint32_t bytesPerRow(uint32_t width, uint32_t height, snap::rhi::PixelFormat format);

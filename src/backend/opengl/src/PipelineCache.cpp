@@ -92,7 +92,7 @@ void PipelineCache::prepareCache() const {
 
     for (const auto& [srcHash, shader] : pipelines) {
         GLuint programID = shader->getProgramID();
-        if (programID == GL_NONE) {
+        if (programID == GL_NONE || !gl.isProgram(programID)) {
             continue;
         }
 

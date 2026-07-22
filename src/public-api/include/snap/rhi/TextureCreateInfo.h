@@ -15,17 +15,11 @@
 #include <compare>
 
 namespace snap::rhi {
-// https://www.khronos.org/registry/vulkan/specs/1.2-extensions/man/html/VkComponentMapping.html
-
 /**
  * @brief Component swizzle mapping for a texture view.
  *
- * Allows remapping texture channels (R/G/B/A) when sampling.
- *
- * Backend notes:
- * - Vulkan supports component swizzles via image views.
- * - OpenGL supports swizzles via `GL_TEXTURE_SWIZZLE_*` when available.
- * - Metal supports swizzles on newer OS versions; support may be limited.
+ * Allows remapping texture channels (R/G/B/A) when sampling. Swizzle support is reported via
+ * `snap::rhi::Capabilities::isTextureFormatSwizzleSupported`.
  */
 struct ComponentMapping {
     /// Mapping for the red component.
@@ -37,9 +31,6 @@ struct ComponentMapping {
     /// Mapping for the alpha component.
     ComponentSwizzle a = ComponentSwizzle::A;
 
-    /**
-     * @brief Three-way comparison.
-     */
     constexpr friend auto operator<=>(const ComponentMapping&, const ComponentMapping&) noexcept = default;
 };
 
@@ -54,10 +45,30 @@ constexpr ComponentMapping DefaultComponentMapping{
  *
  * Describes a texture resource (dimensions, type, usage, format, mip levels and MSAA sample count).
  *
- * Backend notes / constraints:
+ * Constraints:
  * - Cubemap textures require @ref size.width == @ref size.height.
- * - Multisampled textures generally do not support multiple mip levels.
- * - Certain backends restrict MSAA to 2D textures (and 2D arrays depending on platform).
+ * - Multisampled textures do not support multiple mip levels.
+ * - Supported sample counts vary per format, texture type, and usage; query the per-format capabilities in
+ *   `snap::rhi::Capabilities` (e.g. `framebufferSampleCounts`, `sampledTexture2DColorSampleCounts`,
+ *   `sampledTexture2DArrayColorSampleCounts`).
+ *
+ * ## Initial layout
+ *
+ * A freshly created texture starts in @ref snap::rhi::TextureLayout::Undefined. Its contents are uninitialized and
+ * cannot be read until the texture has been written to (for example via @c BlitCommandEncoder::copyBufferToTexture or
+ * by being used as a render-pass color/depth attachment).
+ *
+ * Tracking the current layout of a texture is the **caller's responsibility**:
+ * - Before using a texture for an operation that requires a specific layout (sampled in a shader, storage image,
+ *   color/depth attachment, copy source/destination, present source, …) the caller must transition it into that
+ *   layout. Transitions are issued via @c CommandEncoder::pipelineBarrier, encoded into a render pass's
+ *   @c AttachmentDescription::initialLayout / @c finalLayout, or supplied as the @p layout argument to descriptor /
+ *   blit operations.
+ * - The backend will not transition the texture into a layout on its own behind the caller's back; in particular,
+ *   there is no implicit "default" layout applied at texture creation or at the boundary between command buffers.
+ *
+ * Backends that do not have a native concept of texture layouts ignore the layout fields and treat all transitions as
+ * no-ops, so code that correctly tracks layouts is portable across all backends without changes.
  */
 struct TextureCreateInfo {
     /**

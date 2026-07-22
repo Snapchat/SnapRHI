@@ -30,15 +30,12 @@ public:
      * A fence transitions from an unsignaled state to a signaled/completed state once all GPU work associated with the
      * submission that signaled the fence has finished.
      *
-     * Backend mappings:
-     * - **Vulkan:** `vkGetFenceStatus`.
-     * - **Metal:** reflects the tracked `MTLCommandBuffer` status.
-     * - **OpenGL:** uses `glClientWaitSync(..., timeout=0)` to poll the `GLsync` object.
+     * This is a non-blocking poll; it never waits for the GPU.
      *
      * @return Current fence status:
      * - `FenceStatus::NotReady` if work is still in-flight.
      * - `FenceStatus::Completed` if the fence is signaled.
-     * - `FenceStatus::Error` only on backends that can detect/report an error while querying.
+     * - `FenceStatus::Error` if an error was detected while querying; not every implementation can detect errors.
      */
     virtual FenceStatus getStatus(uint64_t generationID = 0) = 0;
 
@@ -46,16 +43,11 @@ public:
      * @brief Block the calling thread until the submission associated with this fence is *scheduled* on the GPU.
      *
      * This is a weaker guarantee than @ref waitForComplete(): it only ensures the driver/runtime has accepted the work
-     * and it is eligible for GPU execution (not necessarily finished).
+     * and it is eligible for GPU execution (not necessarily finished). On devices where submission itself schedules
+     * the work, this returns immediately.
      *
-     * Backend behavior:
-     * - **Metal:** waits until the tracked `MTLCommandBuffer` reaches `MTLCommandBufferStatusScheduled`.
-     * - **Vulkan:** no-op, because a successful `vkQueueSubmit` implies the submission is scheduled.
-     * - **OpenGL:** effectively a no-op after `glFenceSync`; the sync is considered scheduled once created/queued.
-     *
-     * @note This is used by the interop synchronization path on Apple platforms, where waiting until scheduled is
-     * sufficient for cross-API texture sharing.
-     * @see https://developer.apple.com/documentation/metal/mtlcommandbuffer/waituntilscheduled
+     * @note Cross-API interop paths may only need the work to be scheduled — not completed — before sharing a
+     * resource, making this considerably cheaper than @ref waitForComplete() there.
      */
     virtual void waitForScheduled() = 0;
 
@@ -63,12 +55,8 @@ public:
      * @brief Block the calling thread until the fence is signaled (GPU work is complete).
      *
      * This provides a host-side synchronization point. When this function returns successfully, all work associated
-     * with the submission that signaled the fence has finished executing on the GPU.
-     *
-     * Backend mappings:
-     * - **Vulkan:** `vkWaitForFences(..., timeout=UINT64_MAX)`.
-     * - **Metal:** `-[MTLCommandBuffer waitUntilCompleted]`.
-     * - **OpenGL:** waits on `GLsync` via `glClientWaitSync` (and may fall back to `glFinish` on WebAssembly).
+     * with the submission that signaled the fence has finished executing on the GPU. The wait is unbounded: it does
+     * not time out.
      *
      * @warning This call can stall the CPU and severely impact performance. Prefer GPU-side synchronization
      * primitives (semaphores/events) where applicable.
@@ -80,8 +68,8 @@ public:
      *
      * This is primarily intended for cross-API interop (e.g. sharing textures between different graphics APIs). The
      * returned handle is opaque and platform dependent:
-     * - On **Android**, backends may export an OS-native sync FD when supported (e.g. Vulkan external fence FD, EGL
-     * native fence FD). If not supported, a generic opaque handle is returned.
+     * - On **Android**, backends may export an OS-native sync file descriptor when supported. If not supported, a
+     * generic opaque handle is returned.
      * - On other platforms, a generic opaque handle wrapper is typically returned.
      *
      * @return A unique pointer owning the exported handle. Implementations may return a generic handle wrapper when
@@ -93,11 +81,6 @@ public:
      * @brief Reset the fence back to the unsignaled state.
      *
      * After reset, the fence can be reused for a subsequent submission.
-     *
-     * Backend mappings:
-     * - **Vulkan:** `vkResetFences`.
-     * - **Metal:** clears the tracked command buffer and status.
-     * - **OpenGL:** deletes the `GLsync` object and returns to an unsignaled state.
      *
      * @warning It is the caller's responsibility to ensure the fence is not still associated with in-flight work
      * (i.e. it is completed) before resetting. Resetting a fence that is still in use can lead to undefined behavior.

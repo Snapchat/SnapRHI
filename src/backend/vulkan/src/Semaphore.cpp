@@ -17,7 +17,9 @@ VkSemaphore createSemaphore(VkDevice vkDevice, const snap::rhi::backend::common:
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Semaphore] Cannot create VkSemaphore");
+                      "[Vulkan::Semaphore] Cannot create VkSemaphore (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      snap::rhi::backend::vulkan::vkResultToString(result));
     return semaphore;
 }
 } // unnamed namespace
@@ -39,7 +41,7 @@ Semaphore::~Semaphore() {
 void Semaphore::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    setVkObjectDebugName(vkDevice, VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(semaphore), label.data());
+    setVkObjectDebugName(vkDevice, VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(semaphore), label);
 #endif
 }
 } // namespace snap::rhi::backend::vulkan

@@ -10,6 +10,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "snap/rhi/DeviceChild.hpp"
 #include "snap/rhi/ShaderModuleCreateInfo.h"
@@ -28,14 +30,9 @@ class Device;
  * create info structures.
  *
  * Reflection:
- * - When supported by the backend, `getReflectionInfo()` returns metadata such as vertex attribute information.
+ * - When available, `getReflectionInfo()` returns metadata such as vertex attribute information.
  * - If reflection is unavailable, it returns an empty optional.
- *
- * Backend notes:
- * - Vulkan uses the entry point name and specialization constants to set up pipeline stage creation.
- * - OpenGL builds the final shader source by combining the library source, specialization defines, and the requested
- *   entry point.
- * - Metal may create the underlying function asynchronously; `getReflectionInfo()` may implicitly wait for completion.
+ * - `getReflectionInfo()` may block until any pending compilation of the entry point completes.
  */
 class ShaderModule : public snap::rhi::DeviceChild {
 public:
@@ -47,6 +44,13 @@ public:
      */
     [[nodiscard]] ShaderStage getShaderStage() const;
 
+    /**
+     * @brief Returns the immutable create info used to build this module.
+     *
+     * The entry-point name, specialization entries, and specialization data are owned copies and remain valid for
+     * the lifetime of the module. The module does not retain `shaderLibrary` — it is valid only as long as the
+     * caller upholds the lifetime requirement documented on `Device::createShaderModule()`.
+     */
     [[nodiscard]] const snap::rhi::ShaderModuleCreateInfo& getCreateInfo() const;
 
     /**
@@ -69,9 +73,12 @@ public:
     }
 
 protected:
-    std::optional<snap::rhi::reflection::ShaderModuleInfo> shaderReflection = std::nullopt;
-    snap::rhi::ShaderModuleCreateInfo info{};
+    ShaderModule(Device* device, ShaderStage shaderStage);
 
-private:
+    std::optional<snap::rhi::reflection::ShaderModuleInfo> shaderReflection = std::nullopt;
+    std::string entryPointName;
+    std::vector<snap::rhi::SpecializationMapEntry> specializationMapEntries;
+    std::vector<uint8_t> specializationData;
+    snap::rhi::ShaderModuleCreateInfo info{};
 };
 } // namespace snap::rhi

@@ -11,6 +11,7 @@
 #include "snap/rhi/Capabilities.h"
 #include "snap/rhi/CommandBuffer.hpp"
 #include "snap/rhi/Common.h"
+#include "snap/rhi/DescriptorSetLayout.hpp"
 #include "snap/rhi/Fence.hpp"
 #include "snap/rhi/RenderPassCreateInfo.h"
 #include "snap/rhi/RenderPipelineCreateInfo.h"
@@ -20,6 +21,7 @@
 #include "snap/rhi/backend/common/Math.hpp"
 #include "snap/rhi/backend/common/ValidationLayer.hpp"
 #include "snap/rhi/common/Inlining.h"
+#include "snap/rhi/common/SafetyChecks.h"
 
 #include <atomic>
 #include <cassert>
@@ -29,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 #if defined(NDEBUG)
 #define SNAP_RHI_DEBUG() 0
@@ -38,14 +41,14 @@
 
 #define SNAP_RHI_ENABLE_SLOW_VALIDATIONS() (SNAP_RHI_ENABLE_SLOW_SAFETY_CHECKS)
 
-namespace snap::rhi::backend::common {
-static constexpr bool enableSlowSafetyChecks() {
-    return SNAP_RHI_ENABLE_SLOW_VALIDATIONS();
+namespace snap::rhi {
+class DescriptorSet;
 }
 
+namespace snap::rhi::backend::common {
 template<typename T, typename U>
 T* smart_cast(U* const ptr) {
-    if constexpr (enableSlowSafetyChecks()) {
+    if constexpr (snap::rhi::common::enableSlowSafetyChecks()) {
         auto result = dynamic_cast<T*>(ptr);
         assert(result);
         return result;
@@ -55,13 +58,13 @@ T* smart_cast(U* const ptr) {
 }
 
 template<typename T, typename U>
-std::shared_ptr<T> smart_cast(std::shared_ptr<U> const ptr) {
-    if constexpr (enableSlowSafetyChecks()) {
-        auto result = std::dynamic_pointer_cast<T>(ptr);
+std::shared_ptr<T> smart_cast(std::shared_ptr<U> ptr) {
+    if constexpr (snap::rhi::common::enableSlowSafetyChecks()) {
+        auto result = std::dynamic_pointer_cast<T>(std::move(ptr));
         assert(result);
         return result;
     } else {
-        return std::static_pointer_cast<T>(ptr);
+        return std::static_pointer_cast<T>(std::move(ptr));
     }
 }
 
@@ -167,7 +170,7 @@ std::string computeSharedPrefix(const std::string& a, const std::string& b);
 
 bool haveSamePrefix(const std::string& src, const std::string& prefix);
 
-AttachmentFormatsCreateInfo convertToAttachmentFormatsCreateInfo(
+PipelineRenderingCreateInfo convertToPipelineRenderingCreateInfo(
     const snap::rhi::RenderPassCreateInfo& renderPassCreateInfo, const bool stencilEnable);
 
 constexpr std::string_view SamplerDefaultSuffix{"Sampler"};
@@ -206,7 +209,8 @@ struct TextureInteropSyncInfo {
     std::vector<std::shared_ptr<snap::rhi::Semaphore>> waitSemaphores{};
 };
 
-TextureInteropSyncInfo processTextureInterop(std::span<snap::rhi::CommandBuffer*> buffers, snap::rhi::Fence*& fence);
+TextureInteropSyncInfo processTextureInterop(std::span<snap::rhi::CommandBuffer* const> buffers,
+                                             snap::rhi::Fence*& fence);
 
 /**
  * @brief User have to call device->drain() before destroying returned device.
@@ -226,4 +230,8 @@ snap::rhi::TextureViewInfo buildTextureViewInfo(const snap::rhi::TextureViewInfo
                                                 const snap::rhi::TextureViewInfo& targetView);
 snap::rhi::TextureViewCreateInfo buildTextureViewCreateInfo(const snap::rhi::TextureViewCreateInfo& srcView,
                                                             const snap::rhi::TextureViewCreateInfo& targetView);
+
+/// Counts the dynamic uniform/storage buffer descriptors allocated by @p descriptorSet from @p setLayout.
+size_t countDynamicDescriptors(snap::rhi::DescriptorSetLayout* setLayout,
+                               const snap::rhi::DescriptorSet* descriptorSet);
 } // namespace snap::rhi::backend::common

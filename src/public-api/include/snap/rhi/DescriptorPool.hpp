@@ -20,16 +20,11 @@ class Device;
  *
  * Instances are created via `Device::createDescriptorPool()` and are typically referenced by `DescriptorSetCreateInfo`.
  *
- * @note Backend behavior
- * - **Vulkan**: wraps a `VkDescriptorPool` and uses it to allocate/free `VkDescriptorSet` objects. Allocation can fail
- * when `maxSets` or per-type `descriptorCount` is exhausted.
- * - **Metal**: manages an internal argument-buffer backing store and sub-allocates regions for descriptor sets.
- * - **OpenGL**: there is no native descriptor pool concept; the object exists mainly to match the public API.
- * - **NoOp**: performs no work.
+ * @note Descriptor set allocation can fail — `Device::createDescriptorSet()` may return `nullptr` — when the pool's
+ * `maxSets` or per-type `descriptorCount` limits are exhausted.
  *
  * @warning Lifetime
- * Backends assume the pool outlives any descriptor sets allocated from it (e.g., Metal stores subrange deleters that
- * reference the pool).
+ * The pool must outlive any descriptor sets allocated from it.
  */
 class DescriptorPool : public snap::rhi::DeviceChild {
 public:

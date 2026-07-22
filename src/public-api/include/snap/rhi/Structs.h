@@ -5,6 +5,7 @@
 #include "snap/rhi/Enums.h"
 #include "snap/rhi/Limits.h"
 #include "snap/rhi/PixelFormat.h"
+#include "snap/rhi/common/inplace_vector.h"
 
 #include <compare>
 #include <cstdint>
@@ -17,6 +18,36 @@ class Buffer;
 class Texture;
 class RenderPass;
 class Framebuffer;
+class QueryPool;
+
+/**
+ * @brief Sentinel value meaning "do not write a timestamp at this boundary".
+ *
+ * Used for the start/end query indices of @ref PassTimestampWrites.
+ */
+inline constexpr uint32_t TimestampWriteUnused = ~0u;
+
+/**
+ * @brief Requests GPU timestamps at the start and/or end of an encoding scope.
+ *
+ * Timestamps are recorded at the boundaries of an encoding scope (the work recorded between an
+ * encoder's begin and end).
+ *
+ * The two query indices select slots within @ref queryPool: one timestamp is written when the scope
+ * begins and one when it ends. Set @ref queryPool to `nullptr` to disable timestamp writes for the
+ * scope, or set either index to @ref TimestampWriteUnused to skip that individual boundary.
+ *
+ * The recorded timestamps are read back (in nanoseconds) via @ref QueryPool::getResults; a scope's
+ * GPU duration is `end - begin`.
+ */
+struct PassTimestampWrites {
+    /// Pool that owns the timestamp queries. `nullptr` disables timestamp writes for the scope.
+    QueryPool* queryPool = nullptr;
+    /// Query slot written when the scope begins, or @ref TimestampWriteUnused to skip.
+    uint32_t beginningOfPassWriteIndex = TimestampWriteUnused;
+    /// Query slot written when the scope ends, or @ref TimestampWriteUnused to skip.
+    uint32_t endOfPassWriteIndex = TimestampWriteUnused;
+};
 
 /**
  * @brief 2D integer offset.
@@ -53,9 +84,8 @@ struct Rect2D {
  *
  * The viewport is specified in pixel coordinates with a depth range.
  *
- * Backend notes:
- * - Vulkan/Metal consume this as a native viewport.
- * - Some backends may also set a matching scissor rectangle when the viewport is set.
+ * @note Setting the viewport may also reset the scissor rectangle to match it on some implementations; set the
+ * scissor explicitly after changing the viewport if a different scissor is required.
  */
 struct Viewport {
     /**
@@ -88,8 +118,7 @@ struct Viewport {
      */
     float zfar = 1.0f;
 
-    // The names "near" and "far" cannot be used because these names are used in the "Windows.h"
-    // https://stackoverflow.com/questions/8948493/visual-studio-doesnt-allow-me-to-use-certain-variable-names
+    // The names "near" and "far" are avoided because Windows headers define them as macros.
 };
 
 /**
@@ -132,7 +161,6 @@ struct ResourceTypeGroup {
     uint64_t totalSizeInBytes = 0;
 
     /// @brief List of individual resource allocations contributing to this total.
-    /// @note This was changed from 'ResourceTypeMemoryUsageInfo' to prevent invalid recursion.
     std::vector<ResourceMemoryEntry> entries;
 };
 
@@ -207,11 +235,29 @@ struct MemoryBarrierInfo {
 /**
  * @brief Texture memory barrier description.
  *
- * Describes a dependency between prior and subsequent accesses to a texture and a subresource range.
+ * Describes a dependency between prior and subsequent accesses to a texture and a subresource range, and optionally
+ * requests a transition between two @ref TextureLayout values.
+ *
+ * ## Layout transition
+ *
+ * If @ref oldLayout differs from @ref newLayout, the barrier performs a layout transition for the affected
+ * subresources:
+ * - @ref oldLayout describes the layout the texture is in when the barrier is reached. Use
+ *   @ref TextureLayout::Undefined to indicate that the previous contents are not needed and may be discarded.
+ * - @ref newLayout describes the layout the texture must be in for subsequent commands.
+ *
+ * If both layouts are equal, no transition is performed and the barrier acts purely as a memory/execution dependency.
+ *
+ * @note Backends without a native layout concept use these fields as a hint and may ignore them.
  */
 struct TextureMemoryBarrierInfo {
     AccessFlags srcAccessMask = AccessFlags::None;
     AccessFlags dstAccessMask = AccessFlags::None;
+
+    /// Layout the texture is in before the barrier.
+    TextureLayout oldLayout = TextureLayout::Undefined;
+    /// Layout the texture must be in after the barrier.
+    TextureLayout newLayout = TextureLayout::Undefined;
 
     snap::rhi::Texture* texture = nullptr;
 
@@ -267,6 +313,21 @@ struct RenderingAttachmentInfo {
     /// Store operation for the attachment.
     snap::rhi::AttachmentStoreOp storeOp = snap::rhi::AttachmentStoreOp::DontCare;
 
+    /**
+     * @brief Layout the @ref attachment is in during rendering.
+     *
+     * The texture must already be in this layout when rendering begins; the backend will not transition it implicitly.
+     * Defaults to a layout chosen from the attachment's format (color vs. depth/stencil) for backwards compatibility.
+     */
+    snap::rhi::TextureLayout layout = snap::rhi::TextureLayout::Undefined;
+
+    /**
+     * @brief Layout the @ref resolveAttachment is in during the resolve operation.
+     *
+     * Only consulted when @ref resolveAttachment refers to a texture.
+     */
+    snap::rhi::TextureLayout resolveLayout = snap::rhi::TextureLayout::Undefined;
+
     /// Clear value used when @ref loadOp is Clear.
     ClearValue clearValue;
 
@@ -284,7 +345,8 @@ struct RenderingInfo {
     /**
      * @brief Number of array layers rendered.
      *
-     * When `viewMask != 0`, multiview rendering is enabled and the interpretation of @layers may differ per backend.
+     * When `viewMask != 0`, multiview rendering is enabled and the number of views rendered is determined by
+     * @ref viewMask.
      */
     uint32_t layers = 1;
 
@@ -297,11 +359,14 @@ struct RenderingInfo {
     uint32_t viewMask = 0;
 
     /// Color attachments for this rendering scope.
-    std::vector<RenderingAttachmentInfo> colorAttachments;
+    snap::rhi::common::inplace_vector<RenderingAttachmentInfo, MaxColorAttachments> colorAttachments;
     /// Depth attachment (if used).
     RenderingAttachmentInfo depthAttachment;
     /// Stencil attachment (if used).
     RenderingAttachmentInfo stencilAttachment;
+
+    /// Optional GPU timestamp writes recorded at the start/end of this rendering scope.
+    PassTimestampWrites timestampWrites;
 };
 
 /**
@@ -318,7 +383,20 @@ struct RenderPassBeginInfo {
      *
      * The number and order of values must match the attachments of @ref renderPass.
      */
-    std::vector<ClearValue> clearValues;
+    snap::rhi::common::inplace_vector<ClearValue, MaxAttachments> clearValues;
+
+    /// Optional GPU timestamp writes recorded at the start/end of this render pass.
+    PassTimestampWrites timestampWrites;
+
+    /**
+     * @brief Concrete attachment textures for an *imageless* framebuffer (see
+     * FramebufferCreateInfo::imageless), in render pass attachment order.
+     *
+     * Ignored when @ref framebuffer is a regular (image-bound) framebuffer. Each texture must
+     * match the corresponding FramebufferAttachmentImageInfo the framebuffer was created with
+     * (usage, format, type, dimensions, layer count).
+     */
+    snap::rhi::common::inplace_vector<Texture*, MaxAttachments> imagelessAttachments;
 };
 
 /**

@@ -1,0 +1,25 @@
+#version 450 core
+#extension GL_EXT_nonuniform_qualifier : require
+
+// Two runtime-sized (unbounded) descriptor arrays — `uSamplers[]` and `uTextures[]` — whose sizes are not baked
+// into the shader; they require runtimeDescriptorArray plus shaderSampledImageArrayNonUniformIndexing for the
+// per-invocation non-uniform indices (hence --target-env=vulkan1.2). The texture array is the last binding and
+// carries VariableDescriptorCount; the two arrays are indexed with different indices to prove they are addressed
+// independently.
+
+layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler uSamplers[]; // runtime-sized sampler array (bindless)
+layout(set = 0, binding = 1, std430) buffer OutputBuffer {
+    uint data[];
+} outBuf;
+layout(set = 0, binding = 2) uniform texture2D uTextures[]; // runtime-sized texture array (bindless)
+
+void main() {
+    uint t = gl_GlobalInvocationID.x;             // texture index
+    uint s = (gl_WorkGroupSize.x - 1u) - t;       // sampler index — deliberately different from the texture index
+    // texelFetch ignores sampler state, so the read value tracks uTextures[t]; uSamplers[s] still must be a valid,
+    // resident descriptor at its own array element — exercising the second bindless array's slot mapping.
+    vec4 texel = texelFetch(sampler2D(uTextures[nonuniformEXT(t)], uSamplers[nonuniformEXT(s)]), ivec2(0, 0), 0);
+    outBuf.data[t] = uint(texel.r * 255.0 + 0.5);
+}

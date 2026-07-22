@@ -79,7 +79,7 @@ void Semaphore::signal(const id<MTLCommandBuffer>& commandBuffer) {
 void Semaphore::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    event.label = [NSString stringWithUTF8String:label.data()];
+    event.label = [NSString stringWithUTF8String:std::string(label).c_str()];
 #endif
 }
 } // namespace snap::rhi::backend::metal

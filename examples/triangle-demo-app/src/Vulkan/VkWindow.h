@@ -68,10 +68,6 @@ private:
     void recreateSwapchain();
     void createSyncObjects();
 
-    /// Performs one-time layout transition of all swapchain images from UNDEFINED to PRESENT_SRC_KHR.
-    /// Called after swapchain creation to ensure images match the default layout we told SnapRHI about.
-    void transitionSwapchainImagesToPresent();
-
 private:
     snap::rhi::backend::vulkan::Device* vkDevice = nullptr;
 

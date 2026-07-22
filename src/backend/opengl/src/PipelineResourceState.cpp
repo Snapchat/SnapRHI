@@ -148,6 +148,12 @@ void PipelineResourceState::setAllStates(DeviceContext* dc) {
                 }
             };
             descriptorSets[i].descriptorSet->for_each(bindDescriptorFunc);
+            SNAP_RHI_VALIDATE(validationLayer,
+                              dynamicOffsetItr == dynamicOffsetEndItr,
+                              snap::rhi::ReportLevel::Error,
+                              snap::rhi::ValidationTag::DescriptorSetOp,
+                              "[PipelineResourceState::setAllStates] dynamic offset count does not match the "
+                              "descriptor set layout");
         }
         activeDescriptorSets[i] = descriptorSets[i];
     }

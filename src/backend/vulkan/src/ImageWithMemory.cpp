@@ -24,34 +24,6 @@ uint32_t getDepth(const snap::rhi::TextureType textureType, const snap::rhi::Ext
             snap::rhi::common::throwException("[getImageType] unsupported image type");
     }
 }
-
-VkImageLayout getDefaultImageLayoutFromTextureUsage(const snap::rhi::TextureUsage usage) {
-    if (static_cast<bool>(usage & snap::rhi::TextureUsage::Storage)) {
-        return VK_IMAGE_LAYOUT_GENERAL;
-    }
-
-    if (static_cast<bool>(usage & snap::rhi::TextureUsage::ColorAttachment)) {
-        return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    }
-
-    if (static_cast<bool>(usage & snap::rhi::TextureUsage::DepthStencilAttachment)) {
-        return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    }
-
-    if (static_cast<bool>(usage & snap::rhi::TextureUsage::Sampled)) {
-        return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    }
-
-    if (static_cast<bool>(usage & snap::rhi::TextureUsage::TransferDst)) {
-        return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    }
-
-    if (static_cast<bool>(usage & snap::rhi::TextureUsage::TransferSrc)) {
-        return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    }
-
-    return VK_IMAGE_LAYOUT_GENERAL;
-}
 } // unnamed namespace
 
 namespace snap::rhi::backend::vulkan {
@@ -63,69 +35,73 @@ ImageWithMemory::ImageWithMemory(Device* vkDevice,
     const auto& validationLayer = vkDevice->getValidationLayer();
 
     {
-        VkImageCreateFlags flags = toVkImageCreateFlags(info.textureType);
+        VkImageCreateInfo createInfo{};
+        createInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        createInfo.pNext = imageCreateInfoNext;
+        createInfo.flags = toVkImageCreateFlags(info.textureType);
+
         if (info.textureType == snap::rhi::TextureType::Texture3D && vkDevice->supportsImageView2DOn3DImage()) {
-            flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+            createInfo.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
         }
 
-        defaultImageLayout = getDefaultImageLayoutFromTextureUsage(info.textureUsage);
+        createInfo.imageType = toVkImageType(info.textureType);
+        createInfo.format = toVkFormat(info.format);
+        createInfo.extent.width = info.size.width;
+        createInfo.extent.height = info.size.height;
+        createInfo.extent.depth = getDepth(info.textureType, info.size);
+        createInfo.mipLevels = info.mipLevels;
+        createInfo.arrayLayers = getArraySize(info.textureType, info.size);
+        createInfo.samples = toVkSampleCountFlagBits(info.sampleCount);
+        createInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        createInfo.usage = toVkImageUsageFlags(info.textureUsage);
 
-        const VkImageCreateInfo createInfo{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            .pNext = imageCreateInfoNext,
-            .flags = flags,
-            .imageType = toVkImageType(info.textureType),
-            .format = toVkFormat(info.format),
-            .extent = {info.size.width, info.size.height, getDepth(info.textureType, info.size)},
-            .mipLevels = info.mipLevels,
-            .arrayLayers = getArraySize(info.textureType, info.size),
-            .samples = toVkSampleCountFlagBits(info.sampleCount),
-            .tiling = VK_IMAGE_TILING_OPTIMAL,
-            .usage = toVkImageUsageFlags(info.textureUsage),
-            /**
-             * VK_SHARING_MODE_EXCLUSIVE specifies that access to any range or image subresource of the object will be
-             * exclusive to a single queue family at a time
-             *
-             * SnapRHI always assume that subresource of the object will be exclusive to a single queue family at a
-             * time
-             * */
-            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-            .queueFamilyIndexCount = 0,
-            .pQueueFamilyIndices = nullptr,
-            /**
-             * SnapRHI will transfer image from initialLayout{VK_IMAGE_LAYOUT_UNDEFINED}
-             * into default layout on first image usage
-             * */
-            .initialLayout = InitialImageLayout,
-        };
+        /**
+         * VK_SHARING_MODE_EXCLUSIVE specifies that access to any range or image subresource of the object will be
+         * exclusive to a single queue family at a time
+         *
+         * SnapRHI always assume that subresource of the object will be exclusive to a single queue family at a
+         * time
+         * */
+        createInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        createInfo.queueFamilyIndexCount = 0;
+        createInfo.pQueueFamilyIndices = nullptr;
+
+        // SnapRHI-allocated images start in VK_IMAGE_LAYOUT_UNDEFINED. The caller is responsible for transitioning
+        // them into a usable layout (via pipelineBarrier, a render pass, a copy/blit, etc.) before any operation
+        // that requires a specific layout.
+        createInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
         VkResult result = vkCreateImage(device, &createInfo, nullptr, &image);
         SNAP_RHI_VALIDATE(validationLayer,
                           result == VK_SUCCESS,
                           snap::rhi::ReportLevel::CriticalError,
                           snap::rhi::ValidationTag::CreateOp,
-                          "[Vulkan::Texture] cannot create image");
+                          "[Vulkan::Texture] cannot create image (VkResult=%d, %s)",
+                          static_cast<int>(result),
+                          vkResultToString(result));
     }
 
     {
         VkMemoryRequirements memRequirements{};
         vkGetImageMemoryRequirements(device, image, &memRequirements);
+        allocationSize = memRequirements.size;
 
         constexpr VkMemoryPropertyFlags memoryProperty = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
-        const VkMemoryAllocateInfo allocInfo{
-            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-            .pNext = memoryAllocateInfoNext,
-            .allocationSize = memRequirements.size,
-            .memoryTypeIndex = vkDevice->chooseMemoryTypeIndex(memRequirements.memoryTypeBits, memoryProperty),
-        };
+        VkMemoryAllocateInfo allocInfo{};
+        allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocInfo.pNext = memoryAllocateInfoNext;
+        allocInfo.allocationSize = memRequirements.size;
+        allocInfo.memoryTypeIndex = vkDevice->chooseMemoryTypeIndex(memRequirements.memoryTypeBits, memoryProperty);
 
         VkResult result = vkAllocateMemory(device, &allocInfo, nullptr, &memory);
         SNAP_RHI_VALIDATE(validationLayer,
                           result == VK_SUCCESS,
                           snap::rhi::ReportLevel::CriticalError,
                           snap::rhi::ValidationTag::CreateOp,
-                          "[Vulkan::Image] cannot allocate memory for image");
+                          "[Vulkan::Image] cannot allocate memory for image (VkResult=%d, %s)",
+                          static_cast<int>(result),
+                          vkResultToString(result));
     }
 
     vkBindImageMemory(device, image, memory, 0);
@@ -137,17 +113,18 @@ ImageWithMemory::ImageWithMemory(Device* vkDevice, const std::shared_ptr<snap::r
         textureInterop.get());
     image = vkTextureInterop->getVulkanTexture(vkDevice);
     memory = vkTextureInterop->getVulkanTextureMemory(vkDevice);
+    if (image != VK_NULL_HANDLE) {
+        VkMemoryRequirements memRequirements{};
+        vkGetImageMemoryRequirements(device, image, &memRequirements);
+        allocationSize = memRequirements.size;
+    }
 }
 
 ImageWithMemory::ImageWithMemory(Device* vkDevice,
                                  const snap::rhi::TextureCreateInfo& info,
                                  VkImage externalImage,
-                                 bool ownsImage,
-                                 VkImageLayout defaultLayout)
-    : device(vkDevice->getVkLogicalDevice()), image(externalImage), memory(VK_NULL_HANDLE), ownsImage(ownsImage) {
-    isDefaultLayout = true;
-    defaultImageLayout = defaultLayout;
-}
+                                 bool ownsImage)
+    : device(vkDevice->getVkLogicalDevice()), image(externalImage), memory(VK_NULL_HANDLE), ownsImage(ownsImage) {}
 
 ImageWithMemory::~ImageWithMemory() {
     if (!textureInterop && ownsImage && device != VK_NULL_HANDLE) {
@@ -167,5 +144,9 @@ VkImage ImageWithMemory::getImage() const {
 
 VkDeviceMemory ImageWithMemory::getImageMemory() const {
     return memory;
+}
+
+uint64_t ImageWithMemory::getGPUMemoryUsage() const {
+    return allocationSize;
 }
 } // namespace snap::rhi::backend::vulkan

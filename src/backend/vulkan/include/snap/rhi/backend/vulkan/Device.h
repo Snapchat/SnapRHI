@@ -17,10 +17,11 @@ namespace snap::rhi::backend::vulkan {
 class Device final : public snap::rhi::backend::common::DeviceContextless {
 public:
     explicit Device(const snap::rhi::backend::vulkan::DeviceCreateInfo& info);
-    ~Device() noexcept(false) override;
+    ~Device() noexcept override;
 
     std::shared_ptr<snap::rhi::CommandBuffer> createCommandBuffer(
         const snap::rhi::CommandBufferCreateInfo& info) override;
+    std::shared_ptr<snap::rhi::CommandPool> createCommandPool(const snap::rhi::CommandPoolCreateInfo& info) override;
     std::shared_ptr<snap::rhi::Sampler> createSampler(const snap::rhi::SamplerCreateInfo& info) override;
     std::shared_ptr<snap::rhi::Semaphore> createSemaphore(
         const snap::rhi::SemaphoreCreateInfo& info,
@@ -34,8 +35,7 @@ public:
         const std::shared_ptr<snap::rhi::TextureInterop>& textureInterop) override;
     std::shared_ptr<snap::rhi::Texture> createTexture(const snap::rhi::TextureCreateInfo& info,
                                                       VkImage image,
-                                                      bool isOwner,
-                                                      VkImageLayout defaultLayout);
+                                                      bool isOwner);
     std::shared_ptr<snap::rhi::Texture> createTextureView(const snap::rhi::TextureViewCreateInfo& info) override;
     std::shared_ptr<snap::rhi::RenderPass> createRenderPass(const RenderPassCreateInfo& info) override;
     std::shared_ptr<snap::rhi::Framebuffer> createFramebuffer(const snap::rhi::FramebufferCreateInfo& info) override;
@@ -84,14 +84,30 @@ public:
 #if SNAP_RHI_OS_APPLE()
         return portabilitySubsetFeatures.imageView2DOn3DImage == VK_TRUE;
 #else
-        return true;
+        return maintenance1Available;
 #endif
+    }
+
+    bool isCreateRenderPass2Available() const {
+        return createRenderPass2Available;
+    }
+
+    bool isDepthStencilResolveSupported() const {
+        return depthStencilResolveSupported;
+    }
+
+    VkResolveModeFlags getSupportedDepthResolveModes() const {
+        return depthStencilResolveProperties.supportedDepthResolveModes;
+    }
+
+    VkResolveModeFlags getSupportedStencilResolveModes() const {
+        return depthStencilResolveProperties.supportedStencilResolveModes;
     }
 
 private:
     void logPhysicalDeviceFeatures() const;
     void initInstance(std::span<const char* const> enabledInstanceExtensions);
-    void initValidationLayerMessages();
+    void initDebugUtilsMessenger();
     void choosePhysicalDevice();
     void initLogicalDevice(std::span<const char* const> enabledDeviceExtensions);
     void initCapabilities();
@@ -100,15 +116,24 @@ private:
 
     VkExternalSemaphoreProperties externalSemaphoreProperties{.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
     snap::rhi::backend::vulkan::DeviceCreateInfo vkDeviceCreateinfo{};
-    uint32_t preferredAPIVersion = 0;
+    // Vulkan: usable core API is bounded by loader, instance VkApplicationInfo::apiVersion, and physical device
+    // apiVersion.
+    uint32_t instanceApplicationApiVersion = 0;
+    uint32_t minimumRequiredCoreApiVersion = 0;
 
     // https://docs.vulkan.org/spec/latest/chapters/limits.html => Table 2. Required Limits
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties physicalDeviceProperties{};
     VkPhysicalDeviceFeatures physicalDeviceFeatures{};
-    VkPhysicalDeviceFeatures2 physicalDevice_1_2_Features{};
+    VkPhysicalDeviceFeatures2 physicalDeviceFeatures2{};
+    VkPhysicalDeviceVulkan12Features physicalDeviceVulkan12Features{};
     VkPhysicalDeviceVulkan13Features physicalDevice_1_3_Features{};
+    VkPhysicalDeviceMultiviewFeatures multiviewFeatures{};
+    VkPhysicalDeviceImagelessFramebufferFeatures imagelessFramebufferFeatures{};
+    VkPhysicalDeviceShaderFloat16Int8Features shaderFloat16Int8Features{};
+    VkPhysicalDeviceIndexTypeUint8FeaturesEXT indexTypeUint8Features{};
+    VkPhysicalDeviceDescriptorIndexingFeatures descriptorIndexingFeatures{};
 
 #if SNAP_RHI_OS_APPLE()
     VkPhysicalDevicePortabilitySubsetFeaturesKHR portabilitySubsetFeatures{};
@@ -121,6 +146,12 @@ private:
 
     std::vector<const char*> enabledInstanceExtensions{};
     std::vector<const char*> enabledDeviceExtensions{};
+    bool maintenance1Available = false;
+    bool createRenderPass2Available = false;
+    bool depthStencilResolveSupported = false;
+    bool memoryBudgetAvailable = false;
+    VkPhysicalDeviceDepthStencilResolveProperties depthStencilResolveProperties{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
     std::shared_ptr<VkDebugUtilsMessengerEXT> mainMessenger;
 };
 } // namespace snap::rhi::backend::vulkan

@@ -37,6 +37,7 @@ xcuserdata/
 
 # Build results
 build/
+build-*/
 buildShared/
 bld/
 [Bb]in/
@@ -316,3 +317,9 @@ lint/tmp/
 
 # Android Profiling
 *.hprof
+
+# Cursor IDE
+**/.cursor/rules/remote/
+
+# Claude Code — per-user local settings (shared config in .claude/ is committed)
+.claude/settings.local.json

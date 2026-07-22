@@ -16,6 +16,7 @@
 #include <iostream>
 
 namespace {
+
 constexpr uint32_t numColorTargets = uint32_t(snap::rhi::MaxColorAttachments);
 constexpr uint32_t numDepthStencilTargets = 2; // DepthStencil (ES3 only) or Depth and Stencil.
 constexpr uint32_t numTotalTargets = numColorTargets + numDepthStencilTargets;
@@ -46,8 +47,8 @@ snap::rhi::RenderingInfo buildRenderingInfo(snap::rhi::Framebuffer* framebuffer,
 
     snap::rhi::RenderingInfo renderingInfo{};
 
-    if (renderPassInfo.subpassCount > 1) {
-        snap::rhi::common::throwException("[SnapRHI Metal] support only 1 subpasss");
+    if (renderPassInfo.subpasses.size() != 1) {
+        snap::rhi::common::throwException("[SnapRHI OpenGL] support only 1 subpass");
     }
     const auto& subpassDescription = renderPassInfo.subpasses[0];
     uint32_t numLayers = 0;
@@ -55,10 +56,10 @@ snap::rhi::RenderingInfo buildRenderingInfo(snap::rhi::Framebuffer* framebuffer,
     // If viewMask is not 0, multiview is enabled.
     uint32_t viewMask = subpassDescription.viewMask;
 
-    renderingInfo.colorAttachments.resize(subpassDescription.colorAttachmentCount);
-    for (uint32_t i = 0; i < subpassDescription.colorAttachmentCount; ++i) {
+    renderingInfo.colorAttachments.resize(subpassDescription.colorAttachments.size());
+    for (uint32_t i = 0; i < subpassDescription.colorAttachments.size(); ++i) {
         const uint32_t attachmentIdx = subpassDescription.colorAttachments[i].attachment;
-        assert(attachmentIdx < renderPassInfo.attachmentCount);
+        assert(attachmentIdx < renderPassInfo.attachments.size());
         auto* texture = attachments[attachmentIdx];
         numLayers = std::max(texture->getCreateInfo().size.depth, numLayers);
 
@@ -75,10 +76,10 @@ snap::rhi::RenderingInfo buildRenderingInfo(snap::rhi::Framebuffer* framebuffer,
         renderingInfo.colorAttachments[i].attachment.mipLevel = attachmentInfo.mipLevel;
         renderingInfo.colorAttachments[i].attachment.layer = attachmentInfo.layer;
 
-        if (subpassDescription.resolveAttachmentCount) {
+        if (subpassDescription.resolveAttachments.size()) {
             const uint32_t resolveAttachmentIdx = subpassDescription.resolveAttachments[i].attachment;
             if (resolveAttachmentIdx != snap::rhi::AttachmentUnused) {
-                assert(resolveAttachmentIdx < renderPassInfo.attachmentCount);
+                assert(resolveAttachmentIdx < renderPassInfo.attachments.size());
                 auto* resolveTexture = attachments[resolveAttachmentIdx];
                 const auto& resolveAttachmentInfo = renderPassInfo.attachments[resolveAttachmentIdx];
 
@@ -94,7 +95,7 @@ snap::rhi::RenderingInfo buildRenderingInfo(snap::rhi::Framebuffer* framebuffer,
 
     const uint32_t depthAttachmentIdx = subpassDescription.depthStencilAttachment.attachment;
     if (depthAttachmentIdx != snap::rhi::AttachmentUnused) {
-        assert(depthAttachmentIdx < renderPassInfo.attachmentCount);
+        assert(depthAttachmentIdx < renderPassInfo.attachments.size());
         auto* texture = attachments[depthAttachmentIdx];
         numLayers = std::max(texture->getCreateInfo().size.depth, numLayers);
         assert(numLayers == 1 || viewMask == 0);
@@ -124,7 +125,7 @@ snap::rhi::RenderingInfo buildRenderingInfo(snap::rhi::Framebuffer* framebuffer,
 
         const uint32_t resolveDepthAttachmentIdx = subpassDescription.resolveDepthStencilAttachment.attachment;
         if (resolveDepthAttachmentIdx != snap::rhi::AttachmentUnused) {
-            assert(resolveDepthAttachmentIdx < renderPassInfo.attachmentCount);
+            assert(resolveDepthAttachmentIdx < renderPassInfo.attachments.size());
             auto* resolveTexture = attachments[resolveDepthAttachmentIdx];
 
             const auto& resolveTextureInfo = resolveTexture->getCreateInfo();
@@ -427,7 +428,7 @@ void RenderCmdPerformer::attachRenderPipeline() const {
     {
         { // States that effected by clear FBO attachements
             uint32_t colorBlendStatesUpdateCnt = 0;
-            for (uint32_t i = 0; i < info.colorBlendState.colorAttachmentsCount; ++i) {
+            for (uint32_t i = 0; i < info.colorBlendState.colorAttachmentsBlendState.size(); ++i) {
                 if (dstStates.colorAttachmentsBlendStates[i] != srcStates.colorAttachmentsBlendStates[i]) {
                     setupColorBlendState(gl, info.colorBlendState, dc);
                     ++colorBlendStatesUpdateCnt;
@@ -435,7 +436,7 @@ void RenderCmdPerformer::attachRenderPipeline() const {
                 dstStates.colorAttachmentsBlendStates[i] = srcStates.colorAttachmentsBlendStates[i];
             }
 
-            if (colorBlendStatesUpdateCnt == info.colorBlendState.colorAttachmentsCount) {
+            if (colorBlendStatesUpdateCnt == info.colorBlendState.colorAttachmentsBlendState.size()) {
                 if (renderInfo.restoreMask & GL_COLOR_BUFFER_BIT) {
                     renderInfo.restoreMask ^= GL_COLOR_BUFFER_BIT;
                 }
@@ -482,7 +483,7 @@ void RenderCmdPerformer::bindDescriptorSet(const snap::rhi::backend::opengl::Bin
     pipelineResourceState.bindDescriptorSet(
         cmd.binding,
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::DescriptorSet>(cmd.descriptorSet),
-        cmd.dynamicOffsets);
+        std::span(cmd.dynamicOffsets.data(), cmd.dynamicOffsetCount));
 }
 
 void RenderCmdPerformer::bindVertexBuffers(const snap::rhi::backend::opengl::SetVertexBuffersCmd& cmd) {
@@ -834,7 +835,7 @@ void RenderCmdPerformer::tryBindFBO() {
     }
 }
 
-void RenderCmdPerformer::applyResources() {
+void RenderCmdPerformer::applyResources(const uint32_t baseInstance) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][applyResources]");
 
     if (renderInfo.renderPipeline != activePipeline) {
@@ -850,7 +851,7 @@ void RenderCmdPerformer::applyResources() {
         pipelineResourceState.setPipeline(renderInfo.renderPipeline);
     }
 
-    renderInfo.vertexBuffers.bind(dc);
+    renderInfo.vertexBuffers.bind(dc, baseInstance);
     pipelineResourceState.setAllStates(dc);
 
     tryBindFBO();
@@ -866,7 +867,7 @@ void RenderCmdPerformer::bindRenderPipeline(const snap::rhi::backend::opengl::Se
 void RenderCmdPerformer::draw(const snap::rhi::backend::opengl::DrawCmd& cmd) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][draw]");
 
-    applyResources();
+    applyResources(cmd.baseInstance);
 
     {
         SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][execute native draw]");
@@ -881,7 +882,7 @@ void RenderCmdPerformer::draw(const snap::rhi::backend::opengl::DrawCmd& cmd) {
 void RenderCmdPerformer::drawIndexed(const snap::rhi::backend::opengl::DrawIndexedCmd& cmd) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][drawIndexed]");
 
-    applyResources();
+    applyResources(cmd.baseInstance);
 
     assert(renderInfo.indexType != GL_NONE);
     const uint32_t indexBufferOffset =
@@ -907,6 +908,112 @@ void RenderCmdPerformer::drawIndexed(const snap::rhi::backend::opengl::DrawIndex
                 renderInfo.primitiveType, cmd.indexCount, renderInfo.indexType, indices, cmd.instanceCount);
         } else {
             gl.drawElements(renderInfo.primitiveType, cmd.indexCount, renderInfo.indexType, indices);
+        }
+    }
+}
+
+void RenderCmdPerformer::drawIndirect(const snap::rhi::backend::opengl::DrawIndirectCmd& cmd) {
+    SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][drawIndirect]");
+
+    // baseInstance for indirect draws lives in the args buffer (GPU memory), so pass 0 here — there is
+    // nothing to CPU-emulate. Whether the driver applies the real value is reported by
+    // Capabilities::isIndirectDrawBaseInstanceSupported (false on core GL ES without GL_EXT_base_instance).
+    applyResources(/*baseInstance=*/0);
+
+    auto* argsBuffer = snap::rhi::backend::common::smart_cast<Buffer>(cmd.argsBuffer);
+    const GLuint glArgsBuffer = argsBuffer->getGLBuffer(dc);
+    assert(glArgsBuffer != GL_NONE); // indirect draws require a real GL buffer object
+    gl.bindBuffer(GL_DRAW_INDIRECT_BUFFER, glArgsBuffer, dc);
+
+    {
+        SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][execute indirect draw]");
+        // GLES indirect draws need a non-zero VAO (ES 3.2 sec. 10.5) — it's #1306's per-context global
+        // VAO, bound for the whole replay, not per-draw here. (This PR depends on #1306.)
+        gl.drawArraysIndirect(renderInfo.primitiveType,
+                              reinterpret_cast<const void*>(static_cast<uintptr_t>(cmd.offset)));
+    }
+}
+
+void RenderCmdPerformer::drawIndexedIndirect(const snap::rhi::backend::opengl::DrawIndexedIndirectCmd& cmd) {
+    SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][drawIndexedIndirect]");
+
+    // baseInstance for indirect draws lives in the args buffer (GPU memory), so pass 0 here — there is
+    // nothing to CPU-emulate. Whether the driver applies the real value is reported by
+    // Capabilities::isIndirectDrawBaseInstanceSupported (false on core GL ES without GL_EXT_base_instance).
+    applyResources(/*baseInstance=*/0);
+
+    assert(renderInfo.indexType != GL_NONE);
+    assert(renderInfo.indexBuffer != nullptr);                  // bindIndexBuffer() must precede drawIndexedIndirect
+    assert(renderInfo.indexBuffer->getGLBuffer(dc) != GL_NONE); // indexed indirect requires a GL index buffer
+    // glDrawElementsIndirect derives the element offset solely from the command's firstIndex; it cannot
+    // apply a base byte offset, so a non-zero index-buffer bind offset (which direct drawIndexed honors)
+    // would be silently ignored. Require offset 0 for indexed indirect draws.
+    assert(renderInfo.indexBufferOffset == 0);
+
+    auto* argsBuffer = snap::rhi::backend::common::smart_cast<Buffer>(cmd.argsBuffer);
+    const GLuint glArgsBuffer = argsBuffer->getGLBuffer(dc);
+    assert(glArgsBuffer != GL_NONE); // indirect draws require a real GL buffer object
+    gl.bindBuffer(GL_DRAW_INDIRECT_BUFFER, glArgsBuffer, dc);
+
+    {
+        SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][execute indexed indirect draw]");
+        // GLES indirect draws need a non-zero VAO (ES 3.2 sec. 10.5) — it's #1306's per-context global
+        // VAO, bound for the whole replay, not per-draw here. (This PR depends on #1306.)
+        gl.drawElementsIndirect(renderInfo.primitiveType,
+                                renderInfo.indexType,
+                                reinterpret_cast<const void*>(static_cast<uintptr_t>(cmd.offset)));
+    }
+}
+
+void RenderCmdPerformer::multiDrawIndirect(const snap::rhi::backend::opengl::MultiDrawIndirectCmd& cmd) {
+    SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][multiDrawIndirect]");
+
+    // Indirect base-instance lives in the args buffer; pass 0 (nothing to CPU-emulate). See
+    // isIndirectDrawBaseInstanceSupported.
+    applyResources(/*baseInstance=*/0);
+
+    auto* argsBuffer = snap::rhi::backend::common::smart_cast<Buffer>(cmd.argsBuffer);
+    const GLuint glArgsBuffer = argsBuffer->getGLBuffer(dc);
+    assert(glArgsBuffer != GL_NONE); // indirect draws require a real GL buffer object
+    gl.bindBuffer(GL_DRAW_INDIRECT_BUFFER, glArgsBuffer, dc);
+
+    {
+        SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][execute multi indirect draw]");
+        // No native glMultiDrawArraysIndirect on the GL 4.1 macOS profile — one glDrawArraysIndirect per record.
+        for (uint32_t i = 0; i < cmd.drawCount; ++i) {
+            const uint64_t recordOffset = cmd.offset + static_cast<uint64_t>(i) * cmd.stride;
+            gl.drawArraysIndirect(renderInfo.primitiveType,
+                                  reinterpret_cast<const void*>(static_cast<uintptr_t>(recordOffset)));
+        }
+    }
+}
+
+void RenderCmdPerformer::multiDrawIndexedIndirect(const snap::rhi::backend::opengl::MultiDrawIndexedIndirectCmd& cmd) {
+    SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][multiDrawIndexedIndirect]");
+
+    // Indirect base-instance lives in the args buffer; pass 0 (nothing to CPU-emulate). See
+    // isIndirectDrawBaseInstanceSupported.
+    applyResources(/*baseInstance=*/0);
+
+    assert(renderInfo.indexType != GL_NONE);
+    assert(renderInfo.indexBuffer != nullptr); // bindIndexBuffer() must precede multiDrawIndexedIndirect
+    assert(renderInfo.indexBuffer->getGLBuffer(dc) != GL_NONE); // indexed indirect requires a GL index buffer
+    // glDrawElementsIndirect ignores a non-zero index-buffer bind offset (uses firstIndex only); require offset 0.
+    assert(renderInfo.indexBufferOffset == 0);
+
+    auto* argsBuffer = snap::rhi::backend::common::smart_cast<Buffer>(cmd.argsBuffer);
+    const GLuint glArgsBuffer = argsBuffer->getGLBuffer(dc);
+    assert(glArgsBuffer != GL_NONE); // indirect draws require a real GL buffer object
+    gl.bindBuffer(GL_DRAW_INDIRECT_BUFFER, glArgsBuffer, dc);
+
+    {
+        SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[RenderCmdPerformer][execute multi indexed indirect draw]");
+        // No native glMultiDrawElementsIndirect on the GL 4.1 macOS profile — one glDrawElementsIndirect per record.
+        for (uint32_t i = 0; i < cmd.drawCount; ++i) {
+            const uint64_t recordOffset = cmd.offset + static_cast<uint64_t>(i) * cmd.stride;
+            gl.drawElementsIndirect(renderInfo.primitiveType,
+                                    renderInfo.indexType,
+                                    reinterpret_cast<const void*>(static_cast<uintptr_t>(recordOffset)));
         }
     }
 }

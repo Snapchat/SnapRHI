@@ -2,6 +2,7 @@
 
 #include "snap/rhi/backend/common/Utils.hpp"
 #include "snap/rhi/backend/metal/Device.h"
+#include "snap/rhi/backend/metal/MetalFeatureSupport.h"
 #include "snap/rhi/backend/metal/TextureInterop.h"
 #include "snap/rhi/backend/metal/Utils.h"
 #include "snap/rhi/common/Throw.h"
@@ -49,7 +50,8 @@ Texture::Texture(Device* mtlDevice, const TextureViewCreateInfo& viewCreateInfo)
           mtlDevice,
           common::buildTextureCreateInfoFromView(viewCreateInfo),
           common::buildTextureViewCreateInfo(viewCreateInfo.texture->getViewCreateInfo(), viewCreateInfo)) {
-    auto* srcTexture = snap::rhi::backend::common::smart_cast<Texture>(viewInfo.texture);
+    ownsTextureMemory = false;
+    auto* srcTexture = snap::rhi::backend::common::smart_cast<Texture>(viewCreateInfo.texture);
     textureViewCache = srcTexture->getTextureViewCache();
     auto texInfo = textureViewCache->acquire(this->viewInfo.viewInfo);
     mtlTexture = texInfo.texture;
@@ -60,9 +62,7 @@ Texture::Texture(Device* mtlDevice, const id<MTLTexture>& mtlTexture, const snap
     : snap::rhi::Texture(mtlDevice, info), mtlTexture(mtlTexture) {
     textureViewCache = std::make_shared<TextureViewCache>(mtlDevice, mtlTexture);
 
-    if (@available(macOS 13.00, ios 16.0, *)) {
-        gpuResourceID = mtlTexture.gpuResourceID._impl;
-    }
+    gpuResourceID = textureGpuResourceID(mtlTexture);
 }
 
 Texture::Texture(Device* mtlDevice, const snap::rhi::TextureCreateInfo& info) : snap::rhi::Texture(mtlDevice, info) {
@@ -107,9 +107,7 @@ Texture::Texture(Device* mtlDevice, const snap::rhi::TextureCreateInfo& info) : 
     mtlTexture = [mtlDevice->getMtlDevice() newTextureWithDescriptor:textureDescriptor];
     textureViewCache = std::make_shared<TextureViewCache>(mtlDevice, mtlTexture);
 
-    if (@available(macOS 13.00, ios 16.0, *)) {
-        gpuResourceID = mtlTexture.gpuResourceID._impl;
-    }
+    gpuResourceID = textureGpuResourceID(mtlTexture);
 }
 
 Texture::Texture(Device* mtlDevice, const std::shared_ptr<snap::rhi::TextureInterop>& textureInterop)
@@ -119,15 +117,17 @@ Texture::Texture(Device* mtlDevice, const std::shared_ptr<snap::rhi::TextureInte
     mtlTexture = mtlTextureInterop->getMetalTexture(mtlDevice->getMtlDevice());
     textureViewCache = std::make_shared<TextureViewCache>(mtlDevice, mtlTexture);
 
-    if (@available(macOS 13.00, ios 16.0, *)) {
-        gpuResourceID = mtlTexture.gpuResourceID._impl;
-    }
+    gpuResourceID = textureGpuResourceID(mtlTexture);
+}
+
+uint64_t Texture::getGPUMemoryUsage() const {
+    return ownsTextureMemory ? snap::rhi::Texture::getGPUMemoryUsage() : 0;
 }
 
 void Texture::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    mtlTexture.label = [NSString stringWithUTF8String:label.data()];
+    mtlTexture.label = [NSString stringWithUTF8String:std::string(label).c_str()];
 #endif
 }
 } // namespace snap::rhi::backend::metal

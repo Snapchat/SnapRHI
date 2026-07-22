@@ -40,5 +40,13 @@ struct DeviceContextCreateInfo : snap::rhi::DeviceContextCreateInfo {
      * Failing to do so will cause the waiting thread to timeout or hang.
      */
     bool explicitFenceFlush = false;
+
+    /**
+     * @brief Size of the framebuffer object pool retained by this context.
+     *
+     * @details \c 0 disables the pool; any non-zero value is used directly as the pool size. Pooling trades extra
+     * memory for fewer framebuffer (re)allocations.
+     */
+    uint8_t framebufferPoolSize = 0;
 };
 } // namespace snap::rhi::backend::opengl

@@ -398,10 +398,10 @@ void buildPipelineNativeUBOsInfo(const snap::rhi::backend::opengl::Profile& gl,
                     continue;
                 }
 
-                SNAP_RHI_LOGI("  Uniform: %s", uniformBlockNameBuffer.data());
-                SNAP_RHI_LOGI("    Type: 0x%x", uniformType);
-                SNAP_RHI_LOGI("    Size: %d (Array elements: %d)", uniformSize, uniformSize > 1 ? uniformSize : 1);
-                SNAP_RHI_LOGI("    Offset: %d bytes", uniformOffset);
+                SNAP_RHI_LOGD("  Uniform: %s", uniformBlockNameBuffer.data());
+                SNAP_RHI_LOGD("    Type: 0x%x", uniformType);
+                SNAP_RHI_LOGD("    Size: %d (Array elements: %d)", uniformSize, uniformSize > 1 ? uniformSize : 1);
+                SNAP_RHI_LOGD("    Offset: %d bytes", uniformOffset);
 
                 if (uniformSize > 0) {
                     GLint arrayStride = arrayStrides[i];
@@ -418,7 +418,7 @@ void buildPipelineNativeUBOsInfo(const snap::rhi::backend::opengl::Profile& gl,
                         resultMemberInfo.offset = static_cast<uint32_t>(uniformOffset + i * arrayStride);
                         resultInfo.membersInfo.push_back(resultMemberInfo);
 
-                        SNAP_RHI_LOGI("      Index %d Offset: %d bytes", i, uniformOffset + i * arrayStride);
+                        SNAP_RHI_LOGD("      Index %d Offset: %d bytes", i, uniformOffset + i * arrayStride);
                     }
                 } else {
                     resultMemberInfo.name = uboUniformName;
@@ -940,7 +940,7 @@ void buildPipelineAttributesInfo(const snap::rhi::backend::opengl::Profile& gl,
                                  snap::rhi::backend::opengl::PipelineNativeInfo& pipelineNativeInfo,
                                  const snap::rhi::backend::common::ValidationLayer& validationLayer) {
     const std::span<const snap::rhi::VertexInputAttributeDescription> attribs{layout.attributeDescription.data(),
-                                                                              layout.attributesCount};
+                                                                              layout.attributeDescription.size()};
 
     for (const auto& vertexAttribLogicalInfo : vertexAttributes) {
         auto attribItr = std::ranges::find_if(attribs, [&](const snap::rhi::VertexInputAttributeDescription& attrib) {
@@ -1441,11 +1441,11 @@ PipelineTextureDescription buildTextureDesc(const PipelineNativeInfo& pipelineNa
 }
 
 PipelineSamplerDescription buildSamplerDesc(const PipelineNativeInfo& pipelineNativeInfo,
-                                            const RenderPipelineConfigurationInfo& renderPipelineInfo,
+                                            const snap::rhi::opengl::PipelineInfo* pipelineInfo,
                                             std::vector<snap::rhi::reflection::DescriptorSetInfo>& physicalReflection,
                                             const PipelineTextureDescription& texInfo) {
     std::unordered_map<uint32_t, std::map<uint32_t, std::vector<GLint>>> resultInfo{};
-    if (!renderPipelineInfo.renderPipelineInfo) {
+    if (!pipelineInfo) {
         // Shader without reflection
         prepareDefaultDS(physicalReflection);
         for (size_t i = 0; i < texInfo.size(); ++i) {
@@ -1467,9 +1467,9 @@ PipelineSamplerDescription buildSamplerDesc(const PipelineNativeInfo& pipelineNa
         }
     } else {
         // Shader with reflection
-        const auto& textureSamplerInfos = renderPipelineInfo.renderPipelineInfo->combinedTextureSamplerInfos;
+        const auto& textureSamplerInfos = pipelineInfo->combinedTextureSamplerInfos;
         std::set<snap::rhi::opengl::ResourceBinding> activeSamplers;
-        for (const auto& resourceInfo : renderPipelineInfo.renderPipelineInfo->resources) {
+        for (const auto& resourceInfo : pipelineInfo->resources) {
             if (resourceInfo.descriptorType == snap::rhi::DescriptorType::SampledTexture) {
                 const auto& textureBinding = resourceInfo.binding;
                 const auto& nativeTexInfo = texInfo[textureBinding.descriptorSet];
@@ -1510,7 +1510,7 @@ PipelineSamplerDescription buildSamplerDesc(const PipelineNativeInfo& pipelineNa
             assert(physicalReflection[i].samplers.empty());
         }
 
-        for (const auto& resourceInfo : renderPipelineInfo.renderPipelineInfo->resources) {
+        for (const auto& resourceInfo : pipelineInfo->resources) {
             if (resourceInfo.descriptorType == snap::rhi::DescriptorType::Sampler) {
                 const auto& samplerBinding = resourceInfo.binding;
                 snap::rhi::reflection::SamplerInfo info{};

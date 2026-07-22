@@ -23,11 +23,7 @@ class Device;
  * `PipelineCache` stores backend-specific pipeline compilation artifacts that can be reused across application runs
  * to reduce pipeline/shader creation latency.
  *
- * The exact behavior is backend dependent:
- * - Vulkan typically wraps a native pipeline cache object and can serialize it to disk.
- * - OpenGL may cache program binaries (when supported) and serialize them.
- * - Metal may use platform-specific binary archive functionality when available.
- * - Other backends may treat this object as a no-op.
+ * Caching support is device-dependent; on devices without a native caching mechanism this object is a no-op.
  *
  * @note Pipeline caches are not guaranteed to be portable across:
  * - different devices/GPUs,

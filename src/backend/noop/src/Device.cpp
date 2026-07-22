@@ -10,6 +10,7 @@
 #include "snap/rhi/backend/common/PipelineLayout.h"
 #include "snap/rhi/backend/noop/Buffer.hpp"
 #include "snap/rhi/backend/noop/CommandBuffer.hpp"
+#include "snap/rhi/backend/noop/CommandPool.hpp"
 #include "snap/rhi/backend/noop/CommandQueue.hpp"
 #include "snap/rhi/backend/noop/ComputePipeline.hpp"
 #include "snap/rhi/backend/noop/DescriptorPool.hpp"
@@ -31,6 +32,11 @@ namespace snap::rhi::backend::noop {
 Device::Device(const snap::rhi::backend::noop::DeviceCreateInfo& info)
     : snap::rhi::backend::common::DeviceContextless(info), mainQueue(this) {
     caps.apiDescription = {snap::rhi::API::NoOp, snap::rhi::APIVersionNone};
+
+    constexpr uint32_t kMaxDynamicDescriptorsPerLayout =
+        snap::rhi::SupportedLimit::MaxBoundDescriptorSets * snap::rhi::MaxDynamicOffsetsPerDescriptorSet;
+    caps.maxDescriptorSetUniformBuffersDynamic = kMaxDynamicDescriptorsPerLayout;
+    caps.maxDescriptorSetStorageBuffersDynamic = kMaxDynamicDescriptorsPerLayout;
 
     caps.formatProperties.fill({});
     std::vector<snap::rhi::PixelFormat> formats = {
@@ -62,7 +68,18 @@ snap::rhi::CommandQueue* Device::getCommandQueue(const uint32_t queueFamilyIndex
 }
 
 std::shared_ptr<snap::rhi::CommandBuffer> Device::createCommandBuffer(const snap::rhi::CommandBufferCreateInfo& info) {
-    return createResource<snap::rhi::CommandBuffer, snap::rhi::backend::noop::CommandBuffer>(this, info);
+    return createCommandBufferImpl<snap::rhi::backend::noop::CommandPool>(info);
+}
+
+std::shared_ptr<snap::rhi::CommandPool> Device::createCommandPool(const snap::rhi::CommandPoolCreateInfo& info) {
+    if (!validateCommandPoolCreation(info)) {
+        return nullptr;
+    }
+    auto factory = [this] {
+        return std::make_unique<snap::rhi::backend::noop::CommandBuffer>(this, snap::rhi::CommandBufferCreateInfo{});
+    };
+    return createResource<snap::rhi::CommandPool, snap::rhi::backend::noop::CommandPool>(
+        this, info, std::move(factory));
 }
 
 std::shared_ptr<snap::rhi::Sampler> Device::createSampler(const snap::rhi::SamplerCreateInfo& info) {

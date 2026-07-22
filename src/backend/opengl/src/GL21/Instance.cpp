@@ -588,6 +588,7 @@ snap::rhi::backend::opengl::Features Instance::buildFeatures() {
     features.isTexture3DSupported = true;
     features.isTextureArraySupported = true;
     features.isInstancingSupported = true;
+    features.isIndirectDrawSupported = false; // GL21 catch-all spans GL2.1-4.0; indirect draw is GL4.0+ only
     features.isDepthCubemapSupported = false;
     features.isPrimitiveRestartIndexSupported = false;
     features.isFramebufferFetchSupported = false;
@@ -873,6 +874,14 @@ void Instance::drawElementsInstanced(
     glDrawElementsInstanced(mode, count, type, indices, instancecount);
 }
 
+void Instance::drawArraysIndirect(GLenum mode, const void* indirect) {
+    snap::rhi::common::throwException("OpenGL 2.1 doesn't support indirect draws");
+}
+
+void Instance::drawElementsIndirect(GLenum mode, GLenum type, const void* indirect) {
+    snap::rhi::common::throwException("OpenGL 2.1 doesn't support indirect draws");
+}
+
 void Instance::vertexAttribDivisor(GLuint index, GLuint divisor) {
     glVertexAttribDivisor(index, divisor);
 }
@@ -962,7 +971,14 @@ GLuint Instance::getProgramResourceIndex(GLuint program, GLenum programInterface
 }
 
 void Instance::memoryBarrierByRegion(GLbitfield barriers) {
-    snap::rhi::common::throwException("[GL21] memoryBarrierByRegion doesn't supported");
+    // Legacy OpenGL 2.1 has no glMemoryBarrier{,ByRegion} entry point — synchronization between
+    // commands is handled implicitly by the driver. Treat the call as a silent no-op so callers
+    // (e.g. cross-API pipelineBarrier helpers expressing Vulkan-style layout transitions) work
+    // uniformly across profiles.
+}
+
+void Instance::memoryBarrier(GLbitfield barriers) {
+    // See memoryBarrierByRegion above — no-op on GL 2.1.
 }
 
 void Instance::texStorage2D(snap::rhi::backend::opengl::TextureTarget target,

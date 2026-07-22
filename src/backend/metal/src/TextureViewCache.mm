@@ -1,6 +1,7 @@
 #include "snap/rhi/backend/metal/TextureViewCache.h"
 
 #include "snap/rhi/backend/metal/Device.h"
+#include "snap/rhi/backend/metal/MetalFeatureSupport.h"
 #include "snap/rhi/backend/metal/Utils.h"
 
 #include "snap/rhi/common/Throw.h"
@@ -62,14 +63,9 @@ TextureWithResourceID TextureViewCache::createView(const snap::rhi::TextureViewI
                       snap::rhi::ValidationTag::CreateOp,
                       "[Metal::TextureViewCache] failed to create texture view");
 
-    uint64_t gpuResourceID = 0;
-    if (@available(macOS 13.00, ios 16.0, *)) {
-        gpuResourceID = view.gpuResourceID._impl;
-    }
-
     return {
         .texture = view,
-        .resourceID = gpuResourceID,
+        .resourceID = textureGpuResourceID(view),
     };
 }
 

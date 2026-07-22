@@ -1,10 +1,12 @@
 #include "snap/rhi/backend/metal/Device.h"
 #include "snap/rhi/Enums.h"
+#include "snap/rhi/backend/common/DescriptorSetLayout.h"
 #include "snap/rhi/backend/common/PipelineLayout.h"
 #include "snap/rhi/backend/common/PlatformSyncHandle.h"
 #include "snap/rhi/backend/common/Utils.hpp"
 #include "snap/rhi/backend/metal/Buffer.h"
 #include "snap/rhi/backend/metal/CommandBuffer.h"
+#include "snap/rhi/backend/metal/CommandPool.h"
 #include "snap/rhi/backend/metal/CommandQueue.h"
 #include "snap/rhi/backend/metal/ComputePipeline.h"
 #include "snap/rhi/backend/metal/DescriptorPool.h"
@@ -235,6 +237,34 @@ void buildColorFormatProperties(snap::rhi::Capabilities& capabilities,
 }
 
 /**
+ * @brief Builds compressed texture format properties.
+ *
+ * Compressed formats (ETC2, ASTC, BC) differ from regular color formats:
+ * - NOT renderable (cannot be used as color attachments)
+ * - NOT storage-capable (cannot be used as read-write storage textures)
+ * - NOT blit destinations (cannot be destination of texture-to-texture copies)
+ * - DO support sampling with linear filtering
+ * - DO support transfer operations (buffer <-> texture data uploads/downloads)
+ * - DO support being blit sources
+ *
+ * Reference: https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
+ *
+ * @param capabilities The capabilities structure to populate.
+ * @param format The compressed pixel format to configure.
+ */
+void buildCompressedFormatProperties(snap::rhi::Capabilities& capabilities, const snap::rhi::PixelFormat format) {
+    auto& formatProperties = capabilities.formatProperties[static_cast<uint8_t>(format)];
+
+    formatProperties.textureFeatures = static_cast<snap::rhi::FormatFeatures>(
+        snap::rhi::FormatFeatures::TransferDst | snap::rhi::FormatFeatures::TransferSrc |
+        snap::rhi::FormatFeatures::BlitSrc | snap::rhi::FormatFeatures::SampledFilterLinear);
+
+    // Compressed formats do not support MSAA
+    formatProperties.framebufferSampleCounts = snap::rhi::SampleCount::Count1;
+    formatProperties.sampledTexture2DArrayColorSampleCounts = snap::rhi::SampleCount::Count1;
+}
+
+/**
  * @brief Builds depth/stencil format properties.
  *
  * Uses MTLDevice API:
@@ -389,6 +419,13 @@ void configureBufferLimits(snap::rhi::Capabilities& caps,
     caps.maxPerStageUniformBuffers = kMaxBufferSlotsPerStage - kReservedVertexBufferSlots;
     caps.maxUniformBuffers = caps.maxPerStageUniformBuffers * static_cast<uint32_t>(snap::rhi::ShaderStage::Count);
 
+    // Dynamic descriptors are emulated via the auxiliary dynamic-offsets payload aggregated across
+    // all bound descriptor sets in a layout.
+    constexpr uint32_t kMaxDynamicDescriptorsPerLayout =
+        snap::rhi::SupportedLimit::MaxBoundDescriptorSets * snap::rhi::MaxDynamicOffsetsPerDescriptorSet;
+    caps.maxDescriptorSetUniformBuffersDynamic = kMaxDynamicDescriptorsPerLayout;
+    caps.maxDescriptorSetStorageBuffersDynamic = kMaxDynamicDescriptorsPerLayout;
+
     // Query maximum buffer length from the device
     // Available on iOS 12.0+, macOS 10.14+
     // Returns maximum allocatable buffer size in bytes
@@ -435,9 +472,33 @@ void configureTextureAndSamplerBindings(snap::rhi::Capabilities& caps,
     // Query argument buffer support tier
     // Tier 1: Basic support (31 entries per stage)
     // Tier 2: Extended support (500,000+ entries via argument buffers)
-    [[maybe_unused]] MTLArgumentBuffersTier argumentBuffersTier = MTLArgumentBuffersTier1;
+    MTLArgumentBuffersTier argumentBuffersTier = MTLArgumentBuffersTier1;
     if (@available(macOS 10.13, iOS 11.0, *)) {
         argumentBuffersTier = [device argumentBuffersSupport];
+    }
+
+    // Bindless requires Tier-2 argument buffers AND the direct argument-buffer fill path (macOS 13 / iOS 16 —
+    // see `canFillArgumentBufferDirectly` in DescriptorSet.mm): on older OSes a Tier-2 device still falls back to
+    // the Tier-1 encoder, which rejects array layouts. The direct fill writes every descriptor type, so all
+    // types are bindless-capable.
+    snap::rhi::BindlessSupportBits bindlessSupport = snap::rhi::BindlessSupportBits::None;
+    if (@available(macOS 13.0, iOS 16.0, *)) {
+        if (argumentBuffersTier == MTLArgumentBuffersTier2) {
+            bindlessSupport = snap::rhi::BindlessSupportBits::Sampler | snap::rhi::BindlessSupportBits::SampledTexture |
+                              snap::rhi::BindlessSupportBits::StorageTexture |
+                              snap::rhi::BindlessSupportBits::UniformBuffer |
+                              snap::rhi::BindlessSupportBits::StorageBuffer;
+        }
+    }
+    caps.bindlessSupport = bindlessSupport;
+    if (bindlessSupport != snap::rhi::BindlessSupportBits::None) {
+        // Argument buffers are plain memory: post-bind updates, partial binding and per-set sizing all just work.
+        caps.bindlessBindingFlags = snap::rhi::DescriptorBindingFlags::PostBindUpdate |
+                                    snap::rhi::DescriptorBindingFlags::PartiallyBound |
+                                    snap::rhi::DescriptorBindingFlags::VariableDescriptorCount;
+        // Practical per-set ceiling (Tier-2 argument buffers have no hard per-set limit): keeps the per-set
+        // descriptor-count guards live instead of the Unlimited default, bounding CPU-side mirrors.
+        caps.maxPerSetDescriptors = 1u << 20;
     }
 
     // Metal Feature Set Tables - Function argument table sizes:
@@ -670,10 +731,15 @@ void configureFeatureFlags(snap::rhi::Capabilities& caps,
     caps.isDepthCubeMapSupported = true;
     caps.isShaderStorageBufferSupported = true;
     caps.isUInt32IndexSupported = true;
+    caps.isUInt8IndexSupported = false; // Metal has no 8-bit MTLIndexType
     caps.isPrimitiveRestartIndexEnabled = true;
     caps.isVertexInputRatePerInstanceSupported = true;
+    // baseInstance: MTLGPUFamilyApple3 (A9+) on iOS, all Mac. apple3 implies apple1/2 false on A7/A8.
+    caps.isBaseInstanceSupported = gpuFamily.apple3 || gpuFamily.mac2;
     caps.isFramebufferFetchSupported = true; // Programmable blending - all Metal devices
     caps.isDynamicRenderingSupported = true; // Metal doesn't require render passes
+    caps.isShaderFloat16Supported = true;    // MSL `half` is core on every Metal GPU family
+    caps.isShaderInt16Supported = true;      // MSL `short`/`ushort` are core on every Metal GPU family
     caps.supportsPersistentMapping = true;
     caps.isSamplerUnnormalizedCoordsSupported = true;
 
@@ -687,6 +753,16 @@ void configureFeatureFlags(snap::rhi::Capabilities& caps,
         // Fallback for older A-series chips (A13 and older)
         caps.isNonFillPolygonModeSupported = false;
     }
+
+    // Indirect draws (drawPrimitives:indirectBuffer:... / drawIndexedPrimitives:indirectBuffer:...)
+    // are available on Apple3+ (iOS A9 and later) and all Mac GPU families.
+    caps.isIndirectDrawSupported = gpuFamily.apple3 || gpuFamily.mac2;
+    // Base-instance in indirect draws tracks the same family gate as direct base-instance + indirect.
+    caps.isIndirectDrawBaseInstanceSupported = gpuFamily.apple3 || gpuFamily.mac2;
+    // Multi-draw indirect is issued as a loop of single-draw indirect calls (Metal has no buffer-driven
+    // multi-draw entry point), so it is available wherever single indirect draws are. A GPU-produced draw
+    // count would instead need an MTLIndirectCommandBuffer (a separate, deferred capability).
+    caps.isMultiDrawIndirectSupported = gpuFamily.apple3 || gpuFamily.mac2;
 
     // Clamp addressing modes
     caps.isClampToZeroSupported = true;
@@ -741,8 +817,8 @@ void configureFeatureFlags(snap::rhi::Capabilities& caps,
     // Framebuffer limits
     // Metal Feature Set Tables: 8 color attachments for all families
     caps.maxFramebufferColorAttachmentCount = 8;
-    caps.maxFramebufferLayers = 1;  // TODO: implement layer rendering
-    caps.maxMultiviewViewCount = 0; // TODO: implement multiview
+    caps.maxFramebufferLayers = 1;
+    caps.maxMultiviewViewCount = 0;
     caps.isMultiviewMSAAImplicitResolveEnabled = false;
 
     // Anisotropic filtering - query max level
@@ -924,31 +1000,50 @@ void configureDepthStencilFormats(snap::rhi::Capabilities& caps, const id<MTLDev
  */
 void configureCompressedFormats(snap::rhi::Capabilities& caps,
                                 const MetalGPUFamilySupport& gpuFamily,
-                                const id<MTLDevice>& device) {
+                                [[maybe_unused]] const id<MTLDevice>& device) {
 #if SNAP_RHI_OS_IOS()
     // ETC2 compression - iOS only, requires iOS GPU Family 2+
     BOOL isETCSupported = [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily2_v1];
     if (isETCSupported == YES) {
-        buildColorFormatProperties(
-            caps, snap::rhi::PixelFormat::ETC2_R8G8B8_Unorm, FormatOptions::FilterSupported, device);
-        buildColorFormatProperties(
-            caps, snap::rhi::PixelFormat::ETC2_R8G8B8A1_Unorm, FormatOptions::FilterSupported, device);
-        buildColorFormatProperties(
-            caps, snap::rhi::PixelFormat::ETC2_R8G8B8A8_Unorm, FormatOptions::FilterSupported, device);
-        buildColorFormatProperties(
-            caps, snap::rhi::PixelFormat::ETC2_R8G8B8_sRGB, FormatOptions::FilterSupported, device);
-        buildColorFormatProperties(
-            caps, snap::rhi::PixelFormat::ETC2_R8G8B8A1_sRGB, FormatOptions::FilterSupported, device);
-        buildColorFormatProperties(
-            caps, snap::rhi::PixelFormat::ETC2_R8G8B8A8_sRGB, FormatOptions::FilterSupported, device);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ETC2_R8G8B8_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ETC2_R8G8B8A1_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ETC2_R8G8B8A8_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ETC2_R8G8B8_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ETC2_R8G8B8A1_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ETC2_R8G8B8A8_sRGB);
     }
 #endif
 
     // ASTC compression - requires Apple2+ family
     if (gpuFamily.apple2) {
-        buildColorFormatProperties(
-            caps, snap::rhi::PixelFormat::ASTC_4x4_Unorm, FormatOptions::FilterSupported, device);
-        buildColorFormatProperties(caps, snap::rhi::PixelFormat::ASTC_4x4_sRGB, FormatOptions::FilterSupported, device);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_4x4_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_4x4_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_5x4_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_5x4_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_5x5_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_5x5_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_6x5_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_6x5_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_6x6_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_6x6_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_8x5_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_8x5_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_8x6_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_8x6_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_8x8_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_8x8_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_10x5_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_10x5_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_10x6_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_10x6_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_10x8_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_10x8_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_10x10_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_10x10_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_12x10_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_12x10_sRGB);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_12x12_Unorm);
+        buildCompressedFormatProperties(caps, snap::rhi::PixelFormat::ASTC_12x12_sRGB);
     }
 }
 
@@ -1000,8 +1095,9 @@ void configureAllFormatProperties(snap::rhi::Capabilities& caps,
  * Metal exposes a single unified queue that supports all operations.
  *
  * @param caps The capabilities structure to populate.
+ * @param timestampSupported Whether GPU timestamp sampling is available on this device.
  */
-void configureQueueFamilies(snap::rhi::Capabilities& caps) {
+void configureQueueFamilies(snap::rhi::Capabilities& caps, bool timestampSupported, bool inlineTimestampSupported) {
     caps.queueFamiliesCount = 1;
     caps.queueFamilyProperties.fill({});
 
@@ -1009,7 +1105,82 @@ void configureQueueFamilies(snap::rhi::Capabilities& caps) {
     caps.queueFamilyProperties[0].queueFlags = snap::rhi::CommandQueueFeatures::Graphics |
                                                snap::rhi::CommandQueueFeatures::Compute |
                                                snap::rhi::CommandQueueFeatures::Transfer;
-    caps.queueFamilyProperties[0].isTimestampQuerySupported = true;
+    caps.queueFamilyProperties[0].isTimestampQuerySupported = timestampSupported;
+    caps.queueFamilyProperties[0].isInlineTimestampWriteSupported = inlineTimestampSupported;
+}
+
+// =============================================================================
+// MARK: - Timestamp Sampling Detection
+// =============================================================================
+
+/**
+ * @brief Result of probing a device for GPU timestamp sampling support.
+ */
+struct TimestampSupport {
+    id<MTLCounterSet> counterSet = nil; ///< Timestamp counter set, or nil if unsupported.
+    double nsPerGpuTick = 1.0;          ///< Scale converting GPU ticks to nanoseconds.
+    bool supportsInline = false;        ///< Whether timestamps can be sampled between commands.
+};
+
+/**
+ * @brief Finds the timestamp counter set exposed by the device, if any.
+ */
+id<MTLCounterSet> findTimestampCounterSet(id<MTLDevice> device) API_AVAILABLE(macos(10.15), ios(14.0)) {
+    for (id<MTLCounterSet> set in device.counterSets) {
+        if ([set.name isEqualToString:MTLCommonCounterSetTimestamp]) {
+            return set;
+        }
+    }
+    return nil;
+}
+
+/**
+ * @brief Measures nanoseconds-per-GPU-tick by correlating the CPU and GPU clocks.
+ *
+ * @c sampleTimestamps:gpuTimestamp: reports the CPU timestamp in nanoseconds alongside the
+ * free-running GPU timestamp. Sampling twice across a short interval yields the linear scale
+ * relating the two. On GPUs that already report timestamps in nanoseconds the ratio is ~1.0.
+ */
+double measureNsPerGpuTick(id<MTLDevice> device) API_AVAILABLE(macos(10.15), ios(14.0)) {
+    MTLTimestamp cpuStart = 0, gpuStart = 0;
+    MTLTimestamp cpuEnd = 0, gpuEnd = 0;
+    [device sampleTimestamps:&cpuStart gpuTimestamp:&gpuStart];
+    // Busy-wait a short, fixed CPU interval (~1 ms) so both clocks advance measurably.
+    do {
+        [device sampleTimestamps:&cpuEnd gpuTimestamp:&gpuEnd];
+    } while (cpuEnd - cpuStart < 1'000'000 /* ns */);
+
+    if (gpuEnd <= gpuStart || cpuEnd <= cpuStart) {
+        return 1.0; // Degenerate sampling — assume timestamps are already in nanoseconds.
+    }
+    return static_cast<double>(cpuEnd - cpuStart) / static_cast<double>(gpuEnd - gpuStart);
+}
+
+/**
+ * @brief Probes the device for GPU timestamp sampling support.
+ *
+ * SnapRHI samples timestamps at encoder/pass boundaries, which requires stage-boundary counter
+ * sampling — the only sampling point Apple Silicon GPUs expose. Returns an empty result when the
+ * device lacks a timestamp counter set or stage-boundary sampling.
+ */
+TimestampSupport detectTimestampSupport(id<MTLDevice> device) {
+    TimestampSupport support;
+    // macOS 11.0 / iOS 14.0 is the floor for pass-descriptor sample-buffer attachments, which is how
+    // SnapRHI records boundary timestamps.
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        id<MTLCounterSet> counterSet = findTimestampCounterSet(device);
+        if (counterSet != nil && [device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
+            support.counterSet = counterSet;
+            support.nsPerGpuTick = measureNsPerGpuTick(device);
+            // Inline (mid-encoder) sampling via sampleCountersInBuffer:atSampleIndex:withBarrier:
+            // requires draw/dispatch/blit-boundary sampling. Apple Silicon GPUs expose none of these
+            // (only stage boundary), so this is false there and true on GPUs that do (e.g. Intel Macs).
+            support.supportsInline = [device supportsCounterSampling:MTLCounterSamplingPointAtDrawBoundary] &&
+                                     [device supportsCounterSampling:MTLCounterSamplingPointAtDispatchBoundary] &&
+                                     [device supportsCounterSampling:MTLCounterSamplingPointAtBlitBoundary];
+        }
+    }
+    return support;
 }
 
 // =============================================================================
@@ -1073,7 +1244,14 @@ Device::Device(const snap::rhi::backend::metal::DeviceCreateInfo& info)
     configureComputeLimits(caps, gpuFamily, mtlDevice);
     configureUniformBufferAlignment(caps, gpuFamily, mtlDevice);
     configureAllFormatProperties(caps, gpuFamily, mtlDevice);
-    configureQueueFamilies(caps);
+
+    // Probe GPU timestamp sampling support (stage-boundary sampling + tick→ns scale).
+    const TimestampSupport timestampSupport = detectTimestampSupport(mtlDevice);
+    timestampCounterSet = timestampSupport.counterSet;
+    nsPerGpuTick = timestampSupport.nsPerGpuTick;
+    supportsInlineTimestamp = timestampSupport.supportsInline;
+
+    configureQueueFamilies(caps, timestampCounterSet != nil, supportsInlineTimestamp);
     configureAPIDescription(caps);
 
     // Populate memory properties
@@ -1113,7 +1291,7 @@ Device::Device(const snap::rhi::backend::metal::DeviceCreateInfo& info)
         });
 }
 
-Device::~Device() noexcept(false) {
+Device::~Device() noexcept {
     commandQueues.clear();
     submissionTracker.reset();
     fencePool.reset();
@@ -1124,13 +1302,30 @@ const id<MTLDevice>& Device::getMtlDevice() const {
 }
 
 std::shared_ptr<snap::rhi::QueryPool> Device::createQueryPool(const snap::rhi::QueryPoolCreateInfo& info) {
-    // TODO: Implement query pools for Metal
-    // return createResource<snap::rhi::QueryPool, snap::rhi::backend::metal::QueryPool>(this, info, nil);
+    // Timestamp sampling unsupported on this device — no query pool can be created.
+    if (timestampCounterSet == nil) {
+        return nullptr;
+    }
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        return createResource<snap::rhi::QueryPool, snap::rhi::backend::metal::QueryPool>(
+            this, info, timestampCounterSet);
+    }
     return nullptr;
 }
 
 std::shared_ptr<snap::rhi::CommandBuffer> Device::createCommandBuffer(const snap::rhi::CommandBufferCreateInfo& info) {
-    return createResource<snap::rhi::CommandBuffer, snap::rhi::backend::metal::CommandBuffer>(this, info);
+    return createCommandBufferImpl<snap::rhi::backend::metal::CommandPool>(info);
+}
+
+std::shared_ptr<snap::rhi::CommandPool> Device::createCommandPool(const snap::rhi::CommandPoolCreateInfo& info) {
+    if (!validateCommandPoolCreation(info)) {
+        return nullptr;
+    }
+    auto factory = [this] {
+        return std::make_unique<snap::rhi::backend::metal::CommandBuffer>(this, snap::rhi::CommandBufferCreateInfo{});
+    };
+    return createResource<snap::rhi::CommandPool, snap::rhi::backend::metal::CommandPool>(
+        this, info, std::move(factory));
 }
 
 std::shared_ptr<snap::rhi::Sampler> Device::createSampler(const snap::rhi::SamplerCreateInfo& info) {
@@ -1199,7 +1394,7 @@ std::shared_ptr<snap::rhi::ShaderModule> Device::createShaderModule(const snap::
 
 std::shared_ptr<snap::rhi::DescriptorSetLayout> Device::createDescriptorSetLayout(
     const snap::rhi::DescriptorSetLayoutCreateInfo& info) {
-    return createResource<snap::rhi::DescriptorSetLayout, snap::rhi::DescriptorSetLayout>(this, info);
+    return createResource<snap::rhi::DescriptorSetLayout, snap::rhi::backend::common::DescriptorSetLayout>(this, info);
 }
 
 std::shared_ptr<snap::rhi::DescriptorPool> Device::createDescriptorPool(
@@ -1227,7 +1422,7 @@ std::shared_ptr<snap::rhi::PipelineCache> Device::createPipelineCache(const snap
 
 std::shared_ptr<snap::rhi::RenderPipeline> Device::createRenderPipeline(
     const snap::rhi::RenderPipelineCreateInfo& info) {
-    for (uint32_t i = 0; i < info.vertexInputState.attributesCount; ++i) {
+    for (uint32_t i = 0; i < info.vertexInputState.attributeDescription.size(); ++i) {
         SNAP_RHI_VALIDATE(
             validationLayer,
             (info.vertexInputState.attributeDescription[i].offset & 0x3) == 0,

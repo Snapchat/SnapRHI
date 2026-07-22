@@ -11,28 +11,37 @@
 namespace {
 std::shared_ptr<snap::rhi::Fence> buildFence(snap::rhi::Fence*& fence,
                                              snap::rhi::backend::metal::Device* device,
-                                             std::span<snap::rhi::CommandBuffer*> buffers) {
-    if (fence) {
-        return nullptr;
-    }
-
-    bool needFence = false;
-    for (auto* cmdBuffer : buffers) {
-        if (SNAP_RHI_ENABLE_SLOW_VALIDATIONS() ||
-            !static_cast<bool>(cmdBuffer->getCreateInfo().commandBufferCreateFlags &
-                               snap::rhi::CommandBufferCreateFlags::UnretainedResources)) {
-            needFence = true;
-            break;
-        }
-    }
-
-    if (!needFence) {
+                                             bool trackSubmissions) {
+    if (fence || !trackSubmissions) {
         return nullptr;
     }
 
     auto syncFenceRef = device->getFencePool().acquireFence();
     fence = syncFenceRef.get();
     return syncFenceRef;
+}
+
+void waitCommandBuffer(const id<MTLCommandBuffer>& commandBuffer, const snap::rhi::CommandBufferWaitType waitType) {
+    switch (waitType) {
+        case snap::rhi::CommandBufferWaitType::DoNotWait: {
+            return;
+        }
+
+        case snap::rhi::CommandBufferWaitType::WaitUntilCompleted: {
+            if (commandBuffer != nil && commandBuffer.status < MTLCommandBufferStatusCompleted) {
+                [commandBuffer waitUntilCompleted];
+            }
+        } break;
+
+        case snap::rhi::CommandBufferWaitType::WaitUntilScheduled: {
+            if (commandBuffer != nil && commandBuffer.status < MTLCommandBufferStatusScheduled) {
+                [commandBuffer waitUntilScheduled];
+            }
+        } break;
+
+        default:
+            snap::rhi::common::throwException("[CommandQueue::waitCommandBuffer] invalid waitType");
+    }
 }
 } // unnamed namespace
 
@@ -47,11 +56,11 @@ CommandQueue::~CommandQueue() {
 void CommandQueue::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    commandQueue.label = [NSString stringWithUTF8String:label.data()];
+    commandQueue.label = [NSString stringWithUTF8String:std::string(label).c_str()];
 #endif
 }
 
-void CommandQueue::waitQueue(std::span<snap::rhi::Semaphore*> semaphores) {
+void CommandQueue::waitQueue(std::span<snap::rhi::Semaphore* const> semaphores) {
     if (!semaphores.empty()) {
         id<MTLCommandBuffer> nativeCommandBuffer = [commandQueue commandBuffer];
         for (size_t i = 0; i < semaphores.size(); ++i) {
@@ -63,7 +72,7 @@ void CommandQueue::waitQueue(std::span<snap::rhi::Semaphore*> semaphores) {
     }
 }
 
-void CommandQueue::signalQueue(std::span<snap::rhi::Semaphore*> semaphores, CommandBuffer* commandBuffer) {
+void CommandQueue::signalQueue(std::span<snap::rhi::Semaphore* const> semaphores, CommandBuffer* commandBuffer) {
     const auto& nativeCommandBuffer = commandBuffer->getContext().getCommandBuffer();
     for (size_t i = 0; i < semaphores.size(); ++i) {
         Semaphore* semaphore = snap::rhi::backend::common::smart_cast<Semaphore>(semaphores[i]);
@@ -71,34 +80,38 @@ void CommandQueue::signalQueue(std::span<snap::rhi::Semaphore*> semaphores, Comm
     }
 }
 
-void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphores,
+void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore* const> waitSemaphores,
                                   std::span<const snap::rhi::PipelineStageBits> waitDstStageMask,
-                                  std::span<snap::rhi::CommandBuffer*> buffers,
-                                  std::span<snap::rhi::Semaphore*> signalSemaphores,
+                                  std::span<snap::rhi::CommandBuffer* const> buffers,
+                                  std::span<snap::rhi::Semaphore* const> signalSemaphores,
                                   snap::rhi::CommandBufferWaitType waitType,
                                   snap::rhi::Fence* fence) {
     assert(buffers.size());
 
     auto* mtlDevice = snap::rhi::backend::common::smart_cast<Device>(device);
 
-    /**
-     * Try to reclaim completed submissions to free up resources
-     */
     auto& submissionTracker = mtlDevice->getSubmissionTracker();
-    submissionTracker.tryReclaim();
+    const bool trackSubmissions = snap::rhi::backend::common::requiresSubmissionTracking(buffers);
+    if (trackSubmissions) {
+        submissionTracker.tryReclaim();
+    }
 
     /**
      * For Metal, SnapRHI might ignore waitSemaphores.
      * Only fence will be used to track the last submitted command buffer.
      */
     [[maybe_unused]] auto textureInteropsSyncInfo = common::processTextureInterop(buffers, fence);
-    auto syncFenceRef = buildFence(fence, mtlDevice, buffers);
+    auto syncFenceRef = buildFence(fence, mtlDevice, trackSubmissions);
 
     waitQueue(waitSemaphores);
 
     auto* commandBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::metal::CommandBuffer>(buffers.back());
     const id<MTLCommandBuffer>& lastCmdBuffer = commandBuffer->getContext().getCommandBuffer();
+
+    // Signal semaphores must be encoded on the last command buffer BEFORE it is committed,
+    // because Metal does not allow encoding on a committed command buffer.
+    signalQueue(signalSemaphores, commandBuffer);
 
     for (auto* buffer : buffers) {
         auto* commandBuffer = snap::rhi::backend::common::smart_cast<CommandBuffer>(buffer);
@@ -108,28 +121,24 @@ void CommandQueue::submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphore
         commandBuffer->onSubmitted();
     }
 
-    {
-        std::unique_lock _(accessLock);
-        lastSubmitCommandBuffer = lastCmdBuffer;
-    }
-
-    signalQueue(signalSemaphores, commandBuffer);
+    lastSubmitCommandBuffer = lastCmdBuffer;
 
     if (fence) {
         auto* mtlFence = snap::rhi::backend::common::smart_cast<Fence>(fence);
         mtlFence->setWaitCommandBuffer(lastCmdBuffer);
     }
 
-    for (auto* buffer : buffers) {
-        const auto& commandBufferCreateInfo = buffer->getCreateInfo();
-        const bool retainResources = SNAP_RHI_ENABLE_SLOW_VALIDATIONS() ||
-                                     !static_cast<bool>(commandBufferCreateInfo.commandBufferCreateFlags &
-                                                        snap::rhi::CommandBufferCreateFlags::UnretainedResources);
-        if (retainResources) {
-            submissionTracker.track(buffer, fence);
+    if (trackSubmissions) {
+        for (auto* buffer : buffers) {
+            auto* mtlCommandBuffer =
+                snap::rhi::backend::common::smart_cast<snap::rhi::backend::metal::CommandBuffer>(buffer);
+            if (SNAP_RHI_ENABLE_SLOW_VALIDATIONS() || !mtlCommandBuffer->usesUnretainedResources()) {
+                submissionTracker.track(buffer, fence);
+            }
         }
     }
-    wait(waitType);
+
+    waitCommandBuffer(lastCmdBuffer, waitType);
 }
 
 void CommandQueue::wait(const snap::rhi::CommandBufferWaitType waitType) {
@@ -137,28 +146,7 @@ void CommandQueue::wait(const snap::rhi::CommandBufferWaitType waitType) {
         return;
     }
 
-    id<MTLCommandBuffer> lastCmdBuffer = nil;
-    {
-        std::unique_lock _(accessLock);
-        lastCmdBuffer = lastSubmitCommandBuffer;
-    }
-
-    switch (waitType) {
-        case snap::rhi::CommandBufferWaitType::WaitUntilCompleted: {
-            if (lastCmdBuffer != nil && lastCmdBuffer.status < MTLCommandBufferStatusCompleted) {
-                [lastCmdBuffer waitUntilCompleted];
-            }
-        } break;
-
-        case snap::rhi::CommandBufferWaitType::WaitUntilScheduled: {
-            if (lastCmdBuffer != nil && lastCmdBuffer.status < MTLCommandBufferStatusScheduled) {
-                [lastCmdBuffer waitUntilScheduled];
-            }
-        } break;
-
-        default:
-            snap::rhi::common::throwException("[CommandQueue::wait] invalid waitType");
-    }
+    waitCommandBuffer(lastSubmitCommandBuffer, waitType);
 }
 
 void CommandQueue::waitUntilScheduled() {

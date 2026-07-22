@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 
@@ -48,6 +49,16 @@ static constexpr uint32_t MaxMemoryTypes = 32u;
 /// @brief Maximum number of dynamic offsets per descriptor set.
 static constexpr uint32_t MaxDynamicOffsetsPerDescriptorSet = 8u;
 
+/// @brief Inline element capacity for descriptor set layout bindings.
+///
+/// Layouts with more bindings allocate on the heap; this is not a cap on the number of bindings per layout.
+static constexpr std::size_t DescriptorSetLayoutBindingsInlineCapacity = 4u;
+
+/// @brief Inline element capacity for descriptor set layouts stored by a pipeline layout.
+///
+/// This matches `SupportedLimit::MaxBoundDescriptorSets`, so a valid pipeline layout stores its pointer array inline.
+static constexpr std::size_t PipelineLayoutSetLayoutsInlineCapacity = 4u;
+
 /// @brief Maximum number of vertex attributes supported by SnapRHI pipelines.
 static constexpr uint32_t MaxVertexAttributes = 32u;
 
@@ -68,14 +79,36 @@ static constexpr uint32_t MaxColorAttachments = 8u;
 /// @note Some backends may support more subpasses, but the API currently targets a single-subpass model.
 static constexpr uint32_t MaxSubpasses = 1u;
 
-/// @brief Maximum number of inter-subpass dependencies (derived from @ref MaxSubpasses).
-static constexpr uint32_t MaxDependencies = MaxSubpasses * (MaxSubpasses - 1);
+/// @brief Maximum number of subpass dependencies a render pass can declare.
+///
+/// Accounts for the complete digraph of inter-subpass dependencies
+/// (`MaxSubpasses * (MaxSubpasses - 1)`) plus the two external dependencies that
+/// wrap a render pass with synchronization barriers (`SubpassExternal` → first
+/// subpass and last subpass → `SubpassExternal`).
+static constexpr uint32_t MaxDependencies = MaxSubpasses * (MaxSubpasses - 1) + 2;
 
 /// @brief Maximum number of attachments in a render pass.
 ///
 /// This includes color + depth/stencil, and their optional resolve/MSAA counterparts.
 static constexpr uint32_t MaxAttachments =
     (MaxColorAttachments + 1u) * 2u; // color + depth/stencil, each potentially with resolve
+
+/**
+ * @name Fixed alignment requirements
+ * @brief API-agnostic alignment rules callers must satisfy when handing data to the GPU.
+ */
+
+/// @brief Required byte alignment for an indirect draw's argument `offset`.
+///
+/// The `offset` passed to `RenderCommandEncoder::drawIndirect` / `drawIndexedIndirect` must be a multiple of this
+/// value. Any stride between argument records packed within a single buffer must likewise be a multiple of this
+/// alignment.
+inline constexpr uint64_t IndirectArgsOffsetAlignment = 4u;
+
+/// @brief `descriptorCount` sentinel for a runtime-sized (unbounded) descriptor array. Requires
+/// `DescriptorBindingFlags::VariableDescriptorCount`; the actual capacity is chosen per set via
+/// `DescriptorSetCreateInfo::variableDescriptorCount`.
+inline constexpr uint32_t DescriptorCountUnbounded = std::numeric_limits<uint32_t>::max();
 
 namespace SupportedLimit {
 /**

@@ -84,8 +84,8 @@ public:
      * - **Persistent Mapping:** If persistent mapping is supported and used, you typically do not call this
      * until the buffer is destroyed or you genuinely no longer need CPU access.
      *
-     * @note On some backends (e.g., WebGPU or mobile OpenGL with shadow buffers), this call may trigger
-     * an expensive upload of the modified data to the GPU.
+     * @note On backends that stage CPU writes in a shadow copy, this call may trigger an expensive upload of the
+     * modified data to the GPU.
      */
     virtual void unmap() = 0;
 

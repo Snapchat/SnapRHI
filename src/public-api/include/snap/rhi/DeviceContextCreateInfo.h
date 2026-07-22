@@ -12,19 +12,5 @@ namespace snap::rhi {
 /**
  * @brief Parameters controlling `snap::rhi::DeviceContext` creation.
  */
-struct DeviceContextCreateInfo {
-    /**
-     * @brief Allows the backend to allocate additional context-dependent internal resources.
-     *
-     * When enabled, SnapRHI may allocate extra caches/pools that can improve performance but increase memory
-     * usage.
-     *
-     * Backend notes:
-     * - OpenGL: allows enabling certain context-scoped caches (for example framebuffer pooling, depending on device
-     *   settings).
-     * - Internal/background contexts created by SnapRHI may keep this disabled to avoid unbounded growth when a
-     *   dedicated clean-up path is not available.
-     */
-    bool internalResourcesAllowed = false;
-};
+struct DeviceContextCreateInfo {};
 } // namespace snap::rhi

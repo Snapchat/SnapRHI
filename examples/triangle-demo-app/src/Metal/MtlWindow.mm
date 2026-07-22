@@ -28,6 +28,10 @@ MtlWindow::MtlWindow(const std::string& title, int width, int height) : Window(t
 
     device = snap::rhi::backend::metal::createDevice(deviceCreateInfo);
     commandQueue = device->getCommandQueue(0, 0);
+    commandPool = device->createCommandPool({
+        .commandQueue = commandQueue,
+        .maxCommandBuffers = 2,
+    });
     {
         auto* mtlDevice = snap::rhi::backend::common::smart_cast<snap::rhi::backend::metal::Device>(device.get());
 #if TARGET_OS_IOS
@@ -47,6 +51,7 @@ MtlWindow::MtlWindow(const std::string& title, int width, int height) : Window(t
 
 MtlWindow::~MtlWindow() {
     triangleRenderer.reset();
+    commandPool.reset();
     device.reset();
 
     if (metalLayer) {
@@ -87,7 +92,7 @@ FrameGuard MtlWindow::acquireFrame() {
 
     // Create command buffer for this frame
     auto commandBuffer = device->createCommandBuffer({
-        .commandQueue = commandQueue,
+        .commandPool = commandPool.get(),
     });
 
     // Retain the drawable and capture it for the submit callback.

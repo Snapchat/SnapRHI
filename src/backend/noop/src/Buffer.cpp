@@ -17,4 +17,8 @@ std::byte* Buffer::map(const snap::rhi::MemoryAccess access, const uint64_t offs
 
 void Buffer::unmap() {}
 
+uint64_t Buffer::getCPUMemoryUsage() const {
+    return bufferData ? info.size : 0;
+}
+
 } // namespace snap::rhi::backend::noop

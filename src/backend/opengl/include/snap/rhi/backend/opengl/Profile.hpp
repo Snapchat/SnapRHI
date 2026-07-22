@@ -2584,6 +2584,14 @@ public:
                                            [this]() { checkErrors(SNAP_RHI_SOURCE_LOCATION()); });
     }
 
+    SNAP_RHI_ALWAYS_INLINE void memoryBarrier(GLbitfield barriers) const {
+        SNAP_RHI_GL_LOG("glMemoryBarrier(barriers=0x%x)", barriers);
+        gl.memoryBarrier(barriers);
+        SNAP_RHI_VALIDATE_WITH_CUSTOM_FUNC(snap::rhi::ReportLevel::Error,
+                                           snap::rhi::ValidationTag::GLProfileOp,
+                                           [this]() { checkErrors(SNAP_RHI_SOURCE_LOCATION()); });
+    }
+
     SNAP_RHI_ALWAYS_INLINE void discardFramebuffer(
         snap::rhi::backend::opengl::FramebufferTarget target,
         GLsizei numAttachments,
@@ -3262,6 +3270,33 @@ public:
                                            snap::rhi::ValidationTag::GLProfileOp,
                                            [this]() { checkErrors(SNAP_RHI_SOURCE_LOCATION()); });
         gl.drawElementsInstanced(mode, count, type, indices, instancecount);
+        SNAP_RHI_VALIDATE_WITH_CUSTOM_FUNC(snap::rhi::ReportLevel::Error,
+                                           snap::rhi::ValidationTag::GLProfileOp,
+                                           [this]() { checkErrors(SNAP_RHI_SOURCE_LOCATION()); });
+    }
+
+    SNAP_RHI_ALWAYS_INLINE void drawArraysIndirect(GLenum mode, const void* indirect) const {
+        SNAP_RHI_GL_LOG("glDrawArraysIndirect(mode=%s, indirect=%p)", toString(mode).c_str(), indirect);
+
+        SNAP_RHI_VALIDATE_WITH_CUSTOM_FUNC(snap::rhi::ReportLevel::Error,
+                                           snap::rhi::ValidationTag::GLProfileOp,
+                                           [this]() { checkErrors(SNAP_RHI_SOURCE_LOCATION()); });
+        gl.drawArraysIndirect(mode, indirect);
+        SNAP_RHI_VALIDATE_WITH_CUSTOM_FUNC(snap::rhi::ReportLevel::Error,
+                                           snap::rhi::ValidationTag::GLProfileOp,
+                                           [this]() { checkErrors(SNAP_RHI_SOURCE_LOCATION()); });
+    }
+
+    SNAP_RHI_ALWAYS_INLINE void drawElementsIndirect(GLenum mode, GLenum type, const void* indirect) const {
+        SNAP_RHI_GL_LOG("glDrawElementsIndirect(mode=%s, type=%s, indirect=%p)",
+                        toString(mode).c_str(),
+                        toString(type).c_str(),
+                        indirect);
+
+        SNAP_RHI_VALIDATE_WITH_CUSTOM_FUNC(snap::rhi::ReportLevel::Error,
+                                           snap::rhi::ValidationTag::GLProfileOp,
+                                           [this]() { checkErrors(SNAP_RHI_SOURCE_LOCATION()); });
+        gl.drawElementsIndirect(mode, type, indirect);
         SNAP_RHI_VALIDATE_WITH_CUSTOM_FUNC(snap::rhi::ReportLevel::Error,
                                            snap::rhi::ValidationTag::GLProfileOp,
                                            [this]() { checkErrors(SNAP_RHI_SOURCE_LOCATION()); });

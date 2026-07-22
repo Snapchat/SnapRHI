@@ -229,14 +229,16 @@ void copy(snap::rhi::backend::opengl::Buffer* srcBuffer,
 }
 
 constexpr GLbitfield toGLFlags(const snap::rhi::AccessFlags flags) {
-    constexpr std::array<std::pair<snap::rhi::AccessFlags, GLbitfield>, 12> states{
+    constexpr std::array<std::pair<snap::rhi::AccessFlags, GLbitfield>, 13> states{
         std::make_pair(snap::rhi::AccessFlags::IndexRead, GL_ELEMENT_ARRAY_BARRIER_BIT),
         std::make_pair(snap::rhi::AccessFlags::VertexAttributeRead, GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT),
         std::make_pair(snap::rhi::AccessFlags::UniformRead, GL_UNIFORM_BARRIER_BIT),
         std::make_pair(snap::rhi::AccessFlags::ShaderRead,
-                       GL_UNIFORM_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT),
+                       GL_UNIFORM_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+                           GL_TEXTURE_FETCH_BARRIER_BIT),
         std::make_pair(snap::rhi::AccessFlags::ShaderWrite,
-                       GL_UNIFORM_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT),
+                       GL_UNIFORM_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+                           GL_TEXTURE_FETCH_BARRIER_BIT),
         std::make_pair(snap::rhi::AccessFlags::ColorAttachmentRead, GL_FRAMEBUFFER_BARRIER_BIT),
         std::make_pair(snap::rhi::AccessFlags::ColorAttachmentWrite, GL_FRAMEBUFFER_BARRIER_BIT),
 
@@ -249,6 +251,8 @@ constexpr GLbitfield toGLFlags(const snap::rhi::AccessFlags flags) {
                        GL_PIXEL_BUFFER_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT),
         std::make_pair(snap::rhi::AccessFlags::MemoryWrite,
                        GL_PIXEL_BUFFER_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT),
+
+        std::make_pair(snap::rhi::AccessFlags::IndirectCommandRead, GL_COMMAND_BARRIER_BIT),
 
         std::make_pair(snap::rhi::AccessFlags::All, GL_ALL_BARRIER_BITS),
     };
@@ -309,10 +313,10 @@ snap::rhi::backend::opengl::FramebufferDescription buildFBODesc(DeviceContext* d
     snap::rhi::backend::opengl::FramebufferDescription result{};
 
     auto* texture = snap::rhi::backend::common::smart_cast<const snap::rhi::backend::opengl::Texture>(fbAtt);
-    const auto& texInfo = texture->getCreateInfo();
     if (!texture) {
         snap::rhi::common::throwException<snap::rhi::InvalidArgumentException>("Unexpected texture type");
     }
+    const auto& texInfo = texture->getCreateInfo();
 
     snap::rhi::backend::opengl::FramebufferAttachment attachment = buildFramebufferAttachment(dc, texture, subresRange);
     snap::rhi::backend::opengl::FramebufferAttachment colorAttachment;
@@ -367,7 +371,7 @@ void restoreAttachmentsMask(DeviceContext* dc,
         if (clearMask & GL_COLOR_BUFFER_BIT) {
             const auto& features = gl.getFeatures();
             if (features.isDifferentBlendSettingsSupported) {
-                for (uint32_t i = 0; i < colorBlendState.colorAttachmentsCount; ++i) {
+                for (uint32_t i = 0; i < colorBlendState.colorAttachmentsBlendState.size(); ++i) {
                     const auto& state = colorBlendState.colorAttachmentsBlendState[i];
 
                     gl.colorMaski(i,
@@ -377,7 +381,7 @@ void restoreAttachmentsMask(DeviceContext* dc,
                                   (state.colorWriteMask & snap::rhi::ColorMask::A) != snap::rhi::ColorMask::None,
                                   dc);
                 }
-            } else if (colorBlendState.colorAttachmentsCount > 0) {
+            } else if (colorBlendState.colorAttachmentsBlendState.size() > 0) {
                 gl.colorMask((colorBlendState.colorAttachmentsBlendState[0].colorWriteMask & snap::rhi::ColorMask::R) !=
                                  snap::rhi::ColorMask::None,
                              (colorBlendState.colorAttachmentsBlendState[0].colorWriteMask & snap::rhi::ColorMask::G) !=
@@ -599,19 +603,79 @@ void computeUnpackImageSize(const uint32_t width,
         bytesPerSlice * static_cast<uint64_t>(bh), static_cast<uint64_t>(bytesPerRow)));
 }
 
+namespace {
+constexpr snap::rhi::AccessFlags kWriteAccessMask =
+    snap::rhi::AccessFlags::ShaderWrite | snap::rhi::AccessFlags::ColorAttachmentWrite |
+    snap::rhi::AccessFlags::DepthStencilAttachmentWrite | snap::rhi::AccessFlags::TransferWrite |
+    snap::rhi::AccessFlags::HostWrite | snap::rhi::AccessFlags::MemoryWrite;
+
+constexpr bool hasWriteAccess(snap::rhi::AccessFlags flags) noexcept {
+    return (flags & kWriteAccessMask) != snap::rhi::AccessFlags::None;
+}
+
+bool barrierNeedsNativeSync(const snap::rhi::backend::opengl::PipelineBarrierCmd& cmd) noexcept {
+    // Global memory barriers and buffer memory barriers always imply real sync work — issue the
+    // native call.
+    if (cmd.memoryBarriersCount > 0 || cmd.bufferMemoryBarriersCount > 0) {
+        return true;
+    }
+    // For texture memory barriers, the Vulkan-style layout transition itself is meaningless on
+    // OpenGL (no image layouts exist on this backend), so a *pure* layout transition — no write on
+    // either side — is correctly dropped below (return false).
+    //
+    // A barrier that bridges a write, however, MUST issue the native glMemoryBarrier. It is tempting
+    // to assume the driver implicitly orders the common cases (render-to-texture → sample, upload →
+    // sample), and immediate-mode desktop GPUs and Adreno do. But this backend translates NO render
+    // pass / subpass external dependency into sync (see RenderCmdPerformer — `renderPassInfo`'s
+    // `dependencies` are never consulted); the explicit pipeline barrier issued here is the ONLY
+    // synchronization the GL backend emits. On Mali tilers a sampled texture bound via a descriptor
+    // is NOT implicitly ordered against the prior pass that wrote it, so dropping the
+    // attachment/transfer-write → shader-read barrier produces deterministic per-frame garbage in
+    // multi-pass effects (ML inference, liquify, face retouch, MSAA resolve) — empirically confirmed
+    // on Pixel 6 (Mali-G78). So sync whenever a write sits on either side; only genuine layout-only
+    // transitions are skipped.
+    for (uint32_t i = 0; i < cmd.textureMemoryBarriersCount; ++i) {
+        const auto& tex = cmd.textureMemoryBarriers[i];
+        if (hasWriteAccess(tex.srcAccessMask) || hasWriteAccess(tex.dstAccessMask)) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 void barrier(snap::rhi::backend::opengl::Profile& gl, const snap::rhi::backend::opengl::PipelineBarrierCmd& cmd) {
+    // OpenGL has no concept of texture layouts; pure layout transitions are a no-op here. Only
+    // issue glMemoryBarrier when the barrier carries real memory dependencies, otherwise we waste
+    // a flush on every Vulkan-style layout transition.
+    if (!barrierNeedsNativeSync(cmd)) {
+        return;
+    }
+
+    GLbitfield barriers = 0;
+    for (uint32_t i = 0; i < cmd.memoryBarriersCount; ++i) {
+        barriers |= toGLFlags(cmd.memoryBarriers[i].dstAccessMask);
+    }
+    for (uint32_t i = 0; i < cmd.bufferMemoryBarriersCount; ++i) {
+        barriers |= toGLFlags(cmd.bufferMemoryBarriers[i].dstAccessMask);
+    }
+    for (uint32_t i = 0; i < cmd.textureMemoryBarriersCount; ++i) {
+        barriers |= toGLFlags(cmd.textureMemoryBarriers[i].dstAccessMask);
+    }
+    if (barriers == 0) {
+        // dstAccessMasks didn't map to any GL barrier bits — nothing to flush.
+        return;
+    }
+    // `DependencyFlags::ByRegion` → `glMemoryBarrierByRegion`: orders only
+    // fragment-shader writes against subsequent fragment-shader reads
+    // operating on the same framebuffer region, and only over a restricted
+    // subset of barrier bits. `DependencyFlags::None` → `glMemoryBarrier`
+    // (full / global): orders all preceding shader writes against all
+    // subsequent reads, for every barrier bit.
     if (cmd.dependencyFlags == snap::rhi::DependencyFlags::ByRegion) {
-        GLbitfield barriers = 0;
-        for (uint32_t i = 0; i < cmd.memoryBarriersCount; ++i) {
-            barriers |= toGLFlags(cmd.memoryBarriers[i].dstAccessMask);
-        }
-        for (uint32_t i = 0; i < cmd.bufferMemoryBarriersCount; ++i) {
-            barriers |= toGLFlags(cmd.bufferMemoryBarriers[i].dstAccessMask);
-        }
-        for (uint32_t i = 0; i < cmd.textureMemoryBarriersCount; ++i) {
-            barriers |= toGLFlags(cmd.textureMemoryBarriers[i].dstAccessMask);
-        }
         gl.memoryBarrierByRegion(barriers);
+    } else if (cmd.dependencyFlags == snap::rhi::DependencyFlags::None) {
+        gl.memoryBarrier(barriers);
     } else {
         snap::rhi::common::throwException("[RenderCmdPerformer::pipelineBarrier] invalid DependencyFlags");
     }

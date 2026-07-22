@@ -49,13 +49,14 @@ struct UniformBufferInfo {
     std::string name;
     uint32_t binding = snap::rhi::Undefined;
     uint32_t size = 0;
+    uint32_t descriptorCount = 1;
 
     std::vector<BufferMemberInfo> membersInfo;
 
     friend bool operator==(const snap::rhi::reflection::UniformBufferInfo& lhs,
                            const snap::rhi::reflection::UniformBufferInfo& rhs) noexcept {
         return lhs.name == rhs.name && lhs.binding == rhs.binding && lhs.size == rhs.size &&
-               lhs.membersInfo == rhs.membersInfo;
+               lhs.descriptorCount == rhs.descriptorCount && lhs.membersInfo == rhs.membersInfo;
     }
 
     friend bool operator<(const snap::rhi::reflection::UniformBufferInfo& lhs,
@@ -69,13 +70,17 @@ struct StorageBufferInfo {
     uint32_t binding = snap::rhi::Undefined;
     uint32_t size = 0;
     snap::rhi::reflection::StorageBufferAccess access = snap::rhi::reflection::StorageBufferAccess::Undefined;
+    /// Number of array elements declared at this binding. `1` for a scalar SSBO; `DescriptorCountUnbounded` for a
+    /// runtime/unbounded (bindless) array; `>1` for a fixed-size array.
+    uint32_t descriptorCount = 1;
 
     std::vector<BufferMemberInfo> membersInfo;
 
     friend bool operator==(const snap::rhi::reflection::StorageBufferInfo& lhs,
                            const snap::rhi::reflection::StorageBufferInfo& rhs) noexcept {
         return lhs.name == rhs.name && lhs.binding == rhs.binding && lhs.size == rhs.size &&
-               lhs.membersInfo == rhs.membersInfo && lhs.access == rhs.access;
+               lhs.descriptorCount == rhs.descriptorCount && lhs.membersInfo == rhs.membersInfo &&
+               lhs.access == rhs.access;
     }
 
     friend bool operator<(const snap::rhi::reflection::StorageBufferInfo& lhs,
@@ -88,10 +93,14 @@ struct SampledTextureInfo {
     std::string name;
     uint32_t binding = snap::rhi::Undefined;
     snap::rhi::reflection::TextureType type = snap::rhi::reflection::TextureType::Undefined;
+    /// Number of array elements declared at this binding. `1` for a scalar texture; `DescriptorCountUnbounded` for a
+    /// runtime/unbounded (bindless) array; `>1` for a fixed-size array.
+    uint32_t descriptorCount = 1;
 
     friend bool operator==(const snap::rhi::reflection::SampledTextureInfo& lhs,
                            const snap::rhi::reflection::SampledTextureInfo& rhs) noexcept {
-        return lhs.name == rhs.name && lhs.binding == rhs.binding && lhs.type == rhs.type;
+        return lhs.name == rhs.name && lhs.binding == rhs.binding && lhs.type == rhs.type &&
+               lhs.descriptorCount == rhs.descriptorCount;
     }
 
     friend bool operator<(const snap::rhi::reflection::SampledTextureInfo& lhs,
@@ -105,10 +114,14 @@ struct StorageTextureInfo {
     uint32_t binding = snap::rhi::Undefined;
     snap::rhi::reflection::TextureType type = snap::rhi::reflection::TextureType::Undefined;
     snap::rhi::reflection::ImageAccess access = snap::rhi::reflection::ImageAccess::Undefined;
+    /// Number of array elements declared at this binding. `1` for a scalar image; `DescriptorCountUnbounded` for a
+    /// runtime/unbounded (bindless) array; `>1` for a fixed-size array.
+    uint32_t descriptorCount = 1;
 
     friend bool operator==(const snap::rhi::reflection::StorageTextureInfo& lhs,
                            const snap::rhi::reflection::StorageTextureInfo& rhs) noexcept {
-        return lhs.name == rhs.name && lhs.binding == rhs.binding && lhs.type == rhs.type;
+        return lhs.name == rhs.name && lhs.binding == rhs.binding && lhs.type == rhs.type &&
+               lhs.descriptorCount == rhs.descriptorCount;
     }
 
     friend bool operator<(const snap::rhi::reflection::StorageTextureInfo& lhs,
@@ -121,10 +134,14 @@ struct SamplerInfo {
     std::string name;
     uint32_t binding = snap::rhi::Undefined;
     snap::rhi::reflection::SamplerType type = snap::rhi::reflection::SamplerType::Undefined;
+    /// Number of array elements declared at this binding. `1` for a scalar sampler; `DescriptorCountUnbounded` for a
+    /// runtime/unbounded (bindless) array; `>1` for a fixed-size array.
+    uint32_t descriptorCount = 1;
 
     friend bool operator==(const snap::rhi::reflection::SamplerInfo& lhs,
                            const snap::rhi::reflection::SamplerInfo& rhs) noexcept {
-        return lhs.name == rhs.name && lhs.binding == rhs.binding && lhs.type == rhs.type;
+        return lhs.name == rhs.name && lhs.binding == rhs.binding && lhs.type == rhs.type &&
+               lhs.descriptorCount == rhs.descriptorCount;
     }
 
     friend bool operator<(const snap::rhi::reflection::SamplerInfo& lhs,

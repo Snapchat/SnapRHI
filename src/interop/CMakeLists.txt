@@ -13,24 +13,24 @@ file(GLOB SNAP_RHI_INTEROP_SOURCES
 # Platform-specific sources
 if(APPLE)
     file(GLOB_RECURSE SNAP_RHI_INTEROP_PLATFORM_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Apple/*.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Apple/*.mm
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/apple/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/apple/*.mm
     )
 elseif(ANDROID)
     file(GLOB_RECURSE SNAP_RHI_INTEROP_PLATFORM_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Android/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/android/*.cpp
     )
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     file(GLOB_RECURSE SNAP_RHI_INTEROP_PLATFORM_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Linux/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/linux/*.cpp
     )
 elseif(WIN32)
     file(GLOB_RECURSE SNAP_RHI_INTEROP_PLATFORM_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Windows/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/windows/*.cpp
     )
 else()
     file(GLOB_RECURSE SNAP_RHI_INTEROP_PLATFORM_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Other/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/other/*.cpp
     )
 endif()
 
@@ -67,7 +67,7 @@ endif()
 # ============================================================================
 if(APPLE)
     # Find and set ARC for .mm files
-    file(GLOB_RECURSE OBJCXX_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/Apple/*.mm)
+    file(GLOB_RECURSE OBJCXX_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/apple/*.mm)
     if(OBJCXX_SOURCES)
         set_source_files_properties(${OBJCXX_SOURCES} PROPERTIES
             COMPILE_FLAGS "-fobjc-arc"

@@ -138,6 +138,47 @@ uint32_t bytesPerRow(const uint32_t width, const uint32_t height, const snap::rh
             return divCeil(width, 4u) * 16;
         }
 
+        case snap::rhi::PixelFormat::ASTC_5x4_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x4_sRGB:
+        case snap::rhi::PixelFormat::ASTC_5x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x5_sRGB: {
+            return divCeil(width, 5u) * 16;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_6x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_6x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x6_sRGB: {
+            return divCeil(width, 6u) * 16;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_8x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x8_sRGB: {
+            return divCeil(width, 8u) * 16;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x8_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x10_sRGB: {
+            return divCeil(width, 10u) * 16;
+        }
+
+        case snap::rhi::PixelFormat::ASTC_12x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x10_sRGB:
+        case snap::rhi::PixelFormat::ASTC_12x12_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x12_sRGB: {
+            return divCeil(width, 12u) * 16;
+        }
+
         default:
             snap::rhi::common::throwException("[bytesPerRow] unsupported format");
     }
@@ -165,8 +206,49 @@ uint64_t bytesPerSlice(const uint32_t width, const uint32_t height, const snap::
         case snap::rhi::PixelFormat::BC7_RGBA:
         case snap::rhi::PixelFormat::BC7_sRGBA:
         case snap::rhi::PixelFormat::ASTC_4x4_Unorm:
-        case snap::rhi::PixelFormat::ASTC_4x4_sRGB: {
+        case snap::rhi::PixelFormat::ASTC_4x4_sRGB:
+        case snap::rhi::PixelFormat::ASTC_5x4_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x4_sRGB: {
             return static_cast<uint64_t>(bytesPerRow(width, height, format)) * divCeil(height, 4u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_5x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_6x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x5_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow(width, height, format)) * divCeil(height, 5u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_6x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x6_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow(width, height, format)) * divCeil(height, 6u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_8x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x8_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x8_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow(width, height, format)) * divCeil(height, 8u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x10_sRGB:
+        case snap::rhi::PixelFormat::ASTC_12x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x10_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow(width, height, format)) * divCeil(height, 10u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_12x12_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x12_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow(width, height, format)) * divCeil(height, 12u);
         }
 
         default:
@@ -195,8 +277,49 @@ uint64_t bytesPerSliceWithRow(const uint32_t bytesPerRow, const uint32_t height,
         case snap::rhi::PixelFormat::BC7_RGBA:
         case snap::rhi::PixelFormat::BC7_sRGBA:
         case snap::rhi::PixelFormat::ASTC_4x4_Unorm:
-        case snap::rhi::PixelFormat::ASTC_4x4_sRGB: {
+        case snap::rhi::PixelFormat::ASTC_4x4_sRGB:
+        case snap::rhi::PixelFormat::ASTC_5x4_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x4_sRGB: {
             return static_cast<uint64_t>(bytesPerRow) * divCeil(height, 4u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_5x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_5x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_6x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x5_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x5_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x5_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow) * divCeil(height, 5u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_6x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_6x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_8x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x6_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x6_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x6_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow) * divCeil(height, 6u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_8x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_8x8_sRGB:
+        case snap::rhi::PixelFormat::ASTC_10x8_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x8_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow) * divCeil(height, 8u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_10x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_10x10_sRGB:
+        case snap::rhi::PixelFormat::ASTC_12x10_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x10_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow) * divCeil(height, 10u);
+        }
+
+        case snap::rhi::PixelFormat::ASTC_12x12_Unorm:
+        case snap::rhi::PixelFormat::ASTC_12x12_sRGB: {
+            return static_cast<uint64_t>(bytesPerRow) * divCeil(height, 12u);
         }
 
         default:

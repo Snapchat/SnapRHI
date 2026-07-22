@@ -7,19 +7,118 @@
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <type_traits>
 
-namespace snap::rhi::backend::common {
+namespace snap::rhi::common {
+
+namespace detail {
+template<typename T, std::size_t Capacity>
+inline constexpr bool inplace_vector_uses_typed_storage_v =
+    std::is_trivially_destructible_v<T> && std::is_default_constructible_v<T> &&
+    std::is_nothrow_default_constructible_v<T> && std::is_nothrow_copy_constructible_v<T> &&
+    std::is_nothrow_move_constructible_v<T> && (std::is_trivially_copyable_v<T> || std::is_standard_layout_v<T>);
+
+template<typename T, std::size_t Capacity>
+struct inplace_vector_typed_storage {
+    static_assert(std::is_nothrow_default_constructible_v<T>);
+    static_assert(std::is_nothrow_copy_constructible_v<T>);
+    static_assert(std::is_nothrow_move_constructible_v<T>);
+
+    T elements[Capacity]{};
+
+    [[nodiscard]] constexpr T* storage_at(std::size_t index) noexcept {
+        return elements + index;
+    }
+
+    [[nodiscard]] constexpr const T* storage_at(std::size_t index) const noexcept {
+        return elements + index;
+    }
+
+    [[nodiscard]] constexpr T* ptr_at(std::size_t index) noexcept {
+        return std::launder(elements + index);
+    }
+
+    [[nodiscard]] constexpr const T* ptr_at(std::size_t index) const noexcept {
+        return std::launder(elements + index);
+    }
+};
+
+template<typename T>
+struct inplace_vector_typed_storage<T, 0> {
+    [[nodiscard]] constexpr T* storage_at(std::size_t) noexcept {
+        return nullptr;
+    }
+
+    [[nodiscard]] constexpr const T* storage_at(std::size_t) const noexcept {
+        return nullptr;
+    }
+
+    [[nodiscard]] constexpr T* ptr_at(std::size_t) noexcept {
+        return nullptr;
+    }
+
+    [[nodiscard]] constexpr const T* ptr_at(std::size_t) const noexcept {
+        return nullptr;
+    }
+};
+
+template<typename T, std::size_t Capacity>
+struct inplace_vector_raw_storage {
+    alignas(T) std::array<std::byte, sizeof(T) * Capacity> bytes;
+
+    [[nodiscard]] T* storage_at(std::size_t index) noexcept {
+        return reinterpret_cast<T*>(bytes.data()) + index;
+    }
+
+    [[nodiscard]] const T* storage_at(std::size_t index) const noexcept {
+        return reinterpret_cast<const T*>(bytes.data()) + index;
+    }
+
+    [[nodiscard]] T* ptr_at(std::size_t index) noexcept {
+        return std::launder(reinterpret_cast<T*>(bytes.data())) + index;
+    }
+
+    [[nodiscard]] const T* ptr_at(std::size_t index) const noexcept {
+        return std::launder(reinterpret_cast<const T*>(bytes.data())) + index;
+    }
+};
+
+template<typename T>
+struct inplace_vector_raw_storage<T, 0> {
+    [[nodiscard]] constexpr T* storage_at(std::size_t) noexcept {
+        return nullptr;
+    }
+
+    [[nodiscard]] constexpr const T* storage_at(std::size_t) const noexcept {
+        return nullptr;
+    }
+
+    [[nodiscard]] constexpr T* ptr_at(std::size_t) noexcept {
+        return nullptr;
+    }
+
+    [[nodiscard]] constexpr const T* ptr_at(std::size_t) const noexcept {
+        return nullptr;
+    }
+};
+
+template<typename T, std::size_t Capacity>
+using inplace_vector_storage = std::conditional_t<inplace_vector_uses_typed_storage_v<T, Capacity>,
+                                                  inplace_vector_typed_storage<T, Capacity>,
+                                                  inplace_vector_raw_storage<T, Capacity>>;
+} // namespace detail
+
 /**
  * @brief A std::vector-like container with fixed capacity and inline storage.
  * * Does not perform dynamic allocation. Elements are stored in-place.
  * Compatible with types that are not default-constructible.
- *
- * TODO: Use std::inplace_vector from C++26 when available.
  */
 template<typename T, std::size_t Capacity>
 class inplace_vector {
+    static constexpr bool kUsesTypedStorage = detail::inplace_vector_uses_typed_storage_v<T, Capacity>;
+
 public:
     using value_type = T;
     using size_type = std::size_t;
@@ -36,29 +135,31 @@ public:
     // =========================================================================
     // Constructors & Destructor
     // =========================================================================
-    constexpr inplace_vector() noexcept = default;
+    constexpr inplace_vector() noexcept(
+        std::is_nothrow_default_constructible_v<detail::inplace_vector_storage<T, Capacity>>) = default;
 
-    constexpr inplace_vector(const inplace_vector& other) {
+    constexpr inplace_vector(const inplace_vector& other) : inplace_vector() {
         for (const auto& item : other) {
             emplace_back(item);
         }
     }
 
-    constexpr inplace_vector(inplace_vector&& other) noexcept(std::is_nothrow_move_constructible_v<T>) {
+    constexpr inplace_vector(inplace_vector&& other) noexcept(std::is_nothrow_move_constructible_v<T>)
+        : inplace_vector() {
         for (auto& item : other) {
             emplace_back(std::move(item));
         }
         other.clear();
     }
 
-    constexpr inplace_vector(std::initializer_list<T> list) {
+    constexpr inplace_vector(std::initializer_list<T> list) : inplace_vector() {
         for (const auto& item : list) {
             push_back(item);
         }
     }
 
     template<class InputIt>
-    constexpr inplace_vector(InputIt first, InputIt last) {
+    constexpr inplace_vector(InputIt first, InputIt last) : inplace_vector() {
         // Optional: If these are Random Access Iterators (like pointers or vector iterators),
         // we can check the size UP FRONT for a better error message.
         if constexpr (std::random_access_iterator<InputIt>) {
@@ -78,7 +179,13 @@ public:
         }
     }
 
-    ~inplace_vector() {
+    constexpr ~inplace_vector()
+        requires std::is_trivially_destructible_v<T>
+    = default;
+
+    constexpr ~inplace_vector()
+        requires(!std::is_trivially_destructible_v<T>)
+    {
         clear();
     }
 
@@ -142,9 +249,25 @@ public:
     }
 
     [[nodiscard]] constexpr pointer data() noexcept {
+        if constexpr (!kUsesTypedStorage) {
+            if (_size == 0) {
+                if constexpr (Capacity == 0) {
+                    return nullptr;
+                }
+                return storage_at(0);
+            }
+        }
         return ptr_at(0);
     }
     [[nodiscard]] constexpr const_pointer data() const noexcept {
+        if constexpr (!kUsesTypedStorage) {
+            if (_size == 0) {
+                if constexpr (Capacity == 0) {
+                    return nullptr;
+                }
+                return storage_at(0);
+            }
+        }
         return ptr_at(0);
     }
 
@@ -163,13 +286,13 @@ public:
     }
 
     constexpr iterator end() noexcept {
-        return data() + _size;
+        return end_from(data());
     }
     constexpr const_iterator end() const noexcept {
-        return data() + _size;
+        return end_from(data());
     }
     constexpr const_iterator cend() const noexcept {
-        return data() + _size;
+        return end_from(data());
     }
 
     constexpr reverse_iterator rbegin() noexcept {
@@ -211,10 +334,12 @@ public:
     // =========================================================================
 
     constexpr void clear() noexcept {
-        // Destroy objects in reverse order of creation
-        if constexpr (!std::is_trivially_destructible_v<T>) {
-            for (size_type i = 0; i < _size; ++i) {
-                ptr_at(i)->~T();
+        if constexpr (!kUsesTypedStorage) {
+            if constexpr (!std::is_trivially_destructible_v<T>) {
+                // Destroy objects in reverse order of creation
+                for (size_type i = _size; i > 0; --i) {
+                    std::destroy_at(ptr_at(i - 1));
+                }
             }
         }
         _size = 0;
@@ -223,15 +348,21 @@ public:
     constexpr void push_back(const T& value) {
         if (_size >= Capacity)
             throw std::length_error("InplaceVector::push_back: Capacity exceeded");
-        // Placement New
-        new (static_cast<void*>(ptr_at(_size))) T(value);
+        // In-place construction via std::construct_at
+        if constexpr (kUsesTypedStorage) {
+            std::destroy_at(ptr_at(_size));
+        }
+        std::construct_at(storage_at(_size), value);
         ++_size;
     }
 
     constexpr void push_back(T&& value) {
         if (_size >= Capacity)
             throw std::length_error("InplaceVector::push_back: Capacity exceeded");
-        new (static_cast<void*>(ptr_at(_size))) T(std::move(value));
+        if constexpr (kUsesTypedStorage) {
+            std::destroy_at(ptr_at(_size));
+        }
+        std::construct_at(storage_at(_size), std::move(value));
         ++_size;
     }
 
@@ -239,17 +370,20 @@ public:
     constexpr reference emplace_back(Args&&... args) {
         if (_size >= Capacity)
             throw std::length_error("InplaceVector::emplace_back: Capacity exceeded");
-        T* ptr = ptr_at(_size);
-        new (static_cast<void*>(ptr)) T(std::forward<Args>(args)...);
+        T* slot = storage_at(_size);
+        if constexpr (kUsesTypedStorage) {
+            std::destroy_at(ptr_at(_size));
+        }
+        std::construct_at(slot, std::forward<Args>(args)...);
         ++_size;
-        return *ptr;
+        return *ptr_at(_size - 1);
     }
 
     constexpr void pop_back() {
         assert(_size > 0 && "InplaceVector::pop_back: Vector is empty");
         --_size;
-        if constexpr (!std::is_trivially_destructible_v<T>) {
-            ptr_at(_size)->~T();
+        if constexpr (!kUsesTypedStorage && !std::is_trivially_destructible_v<T>) {
+            std::destroy_at(ptr_at(_size));
         }
     }
 
@@ -259,18 +393,23 @@ public:
 
         if (new_size > _size) {
             // Default construct new elements
-            for (size_type i = _size; i < new_size; ++i) {
-                new (static_cast<void*>(ptr_at(i))) T();
+            while (_size < new_size) {
+                const size_type i = _size;
+                if constexpr (kUsesTypedStorage) {
+                    std::destroy_at(ptr_at(i));
+                }
+                std::construct_at(storage_at(i));
+                ++_size;
             }
         } else {
             // Destroy excess elements
-            for (size_type i = new_size; i < _size; ++i) {
-                if constexpr (!std::is_trivially_destructible_v<T>) {
-                    ptr_at(i)->~T();
+            for (size_type i = _size; i > new_size; --i) {
+                if constexpr (!kUsesTypedStorage && !std::is_trivially_destructible_v<T>) {
+                    std::destroy_at(ptr_at(i - 1));
                 }
             }
+            _size = new_size;
         }
-        _size = new_size;
     }
 
     // =========================================================================
@@ -288,17 +427,31 @@ public:
     }
 
 private:
-    // Proper alignment for T, raw byte storage
-    alignas(T) std::array<std::byte, sizeof(T) * Capacity> _storage;
+    detail::inplace_vector_storage<T, Capacity> _storage;
     size_type _size = 0;
 
-    // Helper to access raw memory as T*
-    constexpr T* ptr_at(size_type index) noexcept {
-        return reinterpret_cast<T*>(_storage.data()) + index;
+    [[nodiscard]] constexpr T* storage_at(size_type index) noexcept {
+        return _storage.storage_at(index);
     }
 
-    constexpr const T* ptr_at(size_type index) const noexcept {
-        return std::launder(reinterpret_cast<const T*>(_storage.data())) + index;
+    [[nodiscard]] constexpr const T* storage_at(size_type index) const noexcept {
+        return _storage.storage_at(index);
+    }
+
+    [[nodiscard]] constexpr T* ptr_at(size_type index) noexcept {
+        return _storage.ptr_at(index);
+    }
+
+    [[nodiscard]] constexpr const T* ptr_at(size_type index) const noexcept {
+        return _storage.ptr_at(index);
+    }
+
+    template<typename Ptr>
+    constexpr Ptr end_from(Ptr begin) const noexcept {
+        if constexpr (Capacity == 0) {
+            return nullptr;
+        }
+        return begin + _size;
     }
 };
-} // namespace snap::rhi::backend::common
+} // namespace snap::rhi::common

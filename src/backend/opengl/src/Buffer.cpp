@@ -16,6 +16,13 @@ bool canUseNativeBuffer(const snap::rhi::BufferCreateInfo& info,
     if (isVbIb)
         return isDeviceLocalMemory || features.isMapUnmapAvailable;
 
+    // Indirect draws fetch their arguments from a buffer object bound to GL_DRAW_INDIRECT_BUFFER,
+    // so an indirect-args buffer can never be backed by client memory.
+    const bool isIndirect =
+        ((info.bufferUsage & snap::rhi::BufferUsage::IndirectBuffer) != snap::rhi::BufferUsage::None);
+    if (isIndirect)
+        return true;
+
     const bool isSsbo = ((info.bufferUsage & snap::rhi::BufferUsage::StorageBuffer) != snap::rhi::BufferUsage::None);
     if (isSsbo)
         return features.isSSBOSupported;
@@ -32,8 +39,15 @@ bool canUseNativeBuffer(const snap::rhi::BufferCreateInfo& info,
                features.isMapUnmapAvailable;
 
     const bool isPboDst = (info.bufferUsage & (snap::rhi::BufferUsage::TransferDst)) != snap::rhi::BufferUsage::None;
-    if (isPboDst)
+    if (isPboDst) {
+#if SNAP_RHI_PLATFORM_WEBASSEMBLY()
+        // NativeBuffer::map() uses getBufferSubData for readback on WASM, so native
+        // buffers work for TransferDst regardless of isMapUnmapAvailable or memory properties.
+        return true;
+#else
         return features.isMapUnmapAvailable;
+#endif
+    }
 
     // In read-only mode, we can replace glMapRange with glReadBufferData
     const bool isBufferCopyDst =
@@ -180,5 +194,25 @@ void Buffer::uploadData(const uint64_t offset, const std::span<const std::byte>&
                     snap::rhi::ReportLevel::Error,
                     snap::rhi::ValidationTag::BufferOp,
                     "[snap::rhi::backend::opengl::Buffer] Invalid buffer");
+}
+
+uint64_t Buffer::getCPUMemoryUsage() const {
+    if (logicalBuffer) {
+        return logicalBuffer->getCPUMemoryUsage();
+    }
+
+    if (nativeBuffer) {
+        return nativeBuffer->getCPUMemoryUsage();
+    }
+
+    return 0;
+}
+
+uint64_t Buffer::getGPUMemoryUsage() const {
+    if (nativeBuffer) {
+        return nativeBuffer->getGPUMemoryUsage();
+    }
+
+    return snap::rhi::Buffer::getGPUMemoryUsage();
 }
 } // namespace snap::rhi::backend::opengl

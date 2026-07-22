@@ -7,7 +7,7 @@ namespace snap::rhi::backend::common {
 class DeviceContextless : public snap::rhi::backend::common::Device {
 public:
     explicit DeviceContextless(const snap::rhi::DeviceCreateInfo& info) : snap::rhi::backend::common::Device(info) {}
-    ~DeviceContextless() noexcept(false) override = default;
+    ~DeviceContextless() noexcept override = default;
 
     bool isNativeContextAttached() const override {
         return true;
@@ -23,7 +23,10 @@ public:
     }
 
     snap::rhi::DeviceContext::Guard setCurrent(snap::rhi::DeviceContext* ptr) final {
-        return contextInstance.makeCurrent();
+        auto* old = DeviceContextNoOp::currentRef();
+        DeviceContextNoOp::currentRef() =
+            ptr ? snap::rhi::backend::common::smart_cast<DeviceContextNoOp>(ptr) : nullptr;
+        return snap::rhi::DeviceContext::Guard([old]() noexcept { DeviceContextNoOp::currentRef() = old; });
     }
 
     snap::rhi::DeviceContext* getCurrentDeviceContext() final {
@@ -42,7 +45,7 @@ public:
         snap::rhi::DeviceContext::Guard makeCurrent() {
             auto old = currentRef();
             currentRef() = this;
-            return snap::rhi::DeviceContext::Guard([old] { currentRef() = old; });
+            return snap::rhi::DeviceContext::Guard([old]() noexcept { currentRef() = old; });
         }
 
         bool validateCurrent() const override {

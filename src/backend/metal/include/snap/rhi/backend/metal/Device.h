@@ -19,10 +19,11 @@ namespace snap::rhi::backend::metal {
 class Device final : public snap::rhi::backend::common::DeviceContextless {
 public:
     explicit Device(const snap::rhi::backend::metal::DeviceCreateInfo& info);
-    ~Device() noexcept(false) override;
+    ~Device() noexcept override;
 
     std::shared_ptr<snap::rhi::CommandBuffer> createCommandBuffer(
         const snap::rhi::CommandBufferCreateInfo& info) override;
+    std::shared_ptr<snap::rhi::CommandPool> createCommandPool(const snap::rhi::CommandPoolCreateInfo& info) override;
     std::shared_ptr<snap::rhi::Sampler> createSampler(const snap::rhi::SamplerCreateInfo& info) override;
     std::shared_ptr<snap::rhi::Semaphore> createSemaphore(
         const snap::rhi::SemaphoreCreateInfo& info,
@@ -63,6 +64,31 @@ public:
 
     const id<MTLDevice>& getMtlDevice() const;
 
+    /**
+     * @brief Counter set used for GPU timestamp sampling, or nil if timestamps are unsupported.
+     */
+    const id<MTLCounterSet>& getTimestampCounterSet() const {
+        return timestampCounterSet;
+    }
+
+    /**
+     * @brief Nanoseconds per GPU timestamp tick, used to convert resolved counter samples to
+     * nanoseconds. 1.0 when the GPU already reports timestamps in nanoseconds (e.g. Intel Macs).
+     */
+    double getNsPerGpuTick() const {
+        return nsPerGpuTick;
+    }
+
+    /**
+     * @brief Whether timestamps can be sampled between commands (mid-encoder) on this device.
+     *
+     * Requires draw/dispatch/blit-boundary counter sampling. False on Apple Silicon (stage-boundary
+     * only); there, use pass-boundary timestamps (`PassTimestampWrites`) instead.
+     */
+    bool isInlineTimestampSupported() const {
+        return supportsInlineTimestamp;
+    }
+
     ResourceBatcher acquireResourceBatcher() {
         std::lock_guard lock(resourceBatcherPoolMutex);
         if (resourceBatcherPool.empty()) {
@@ -81,6 +107,11 @@ public:
 
 private:
     id<MTLDevice> mtlDevice = nil;
+
+    // GPU timestamp sampling support (see getTimestampCounterSet / getNsPerGpuTick).
+    id<MTLCounterSet> timestampCounterSet = nil;
+    double nsPerGpuTick = 1.0;
+    bool supportsInlineTimestamp = false;
 
     std::mutex resourceBatcherPoolMutex;
     std::queue<ResourceBatcher> resourceBatcherPool;

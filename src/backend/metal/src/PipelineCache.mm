@@ -40,11 +40,11 @@ void PipelineCache::addRenderPipeline(const snap::rhi::RenderPipelineCreateInfo&
                                       const id<MTLFunction>& vertex,
                                       const id<MTLFunction>& fragment) {
     /**
-     * Instead of retain RenderPass ref, SnapRHI convert RenderPass infor into AttachmentFormatsCreateInfo
+     * Instead of retain RenderPass ref, SnapRHI convert RenderPass info into PipelineRenderingCreateInfo
      */
     snap::rhi::RenderPipelineCreateInfo createInfo = info;
     if (createInfo.renderPass) {
-        createInfo.attachmentFormatsCreateInfo = snap::rhi::backend::common::convertToAttachmentFormatsCreateInfo(
+        createInfo.pipelineRenderingCreateInfo = snap::rhi::backend::common::convertToPipelineRenderingCreateInfo(
             createInfo.renderPass->getCreateInfo(), info.depthStencilState.stencilEnable);
     }
     createInfo.renderPass = nullptr;
@@ -129,7 +129,7 @@ Result PipelineCache::serializeToFile(const std::filesystem::path& cachePath) co
 void PipelineCache::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    archive.label = [NSString stringWithUTF8String:label.data()];
+    archive.label = [NSString stringWithUTF8String:std::string(label).c_str()];
 #endif
 }
 

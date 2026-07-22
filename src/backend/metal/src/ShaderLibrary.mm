@@ -162,7 +162,7 @@ const id<MTLLibrary>& ShaderLibrary::getMtlLibrary() const {
 void ShaderLibrary::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    library.label = [NSString stringWithUTF8String:label.data()];
+    library.label = [NSString stringWithUTF8String:std::string(label).c_str()];
 #endif
 }
 

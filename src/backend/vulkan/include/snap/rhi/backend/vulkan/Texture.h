@@ -19,14 +19,12 @@ public:
     explicit Texture(Device* vkDevice,
                      const snap::rhi::TextureCreateInfo& info,
                      const std::shared_ptr<ImageViewCache>& imageWithMemory);
-    explicit Texture(Device* vkDevice,
-                     const snap::rhi::TextureCreateInfo& info,
-                     VkImage externalImage,
-                     bool ownsImage,
-                     VkImageLayout defaultLayout);
+    explicit Texture(Device* vkDevice, const snap::rhi::TextureCreateInfo& info, VkImage externalImage, bool ownsImage);
     ~Texture() override;
 
     void setDebugLabel(std::string_view label) override;
+
+    uint64_t getGPUMemoryUsage() const override;
 
     VkImageView getTexture() const {
         return texture;
@@ -42,16 +40,12 @@ public:
 
     const std::shared_ptr<ImageWithMemory>& getImageWithMemory() const;
 
-    bool isLayoutUpdatedToDefault() const;
-    bool shouldUpdateLayoutToDefault() const;
-    VkImageLayout getDefaultImageLayout() const;
-    VkImageLayout getInitialImageLayout() const;
-
 private:
     VkDevice vkDevice = VK_NULL_HANDLE;
 
     std::shared_ptr<ImageViewCache> imageViewCache = nullptr;
     VkImageView texture = VK_NULL_HANDLE;
     VkImage image = VK_NULL_HANDLE;
+    bool ownsImageMemory = true;
 };
 } // namespace snap::rhi::backend::vulkan

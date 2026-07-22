@@ -4,5 +4,5 @@
 namespace snap::rhi::backend::noop {
 DescriptorSetLayout::DescriptorSetLayout(snap::rhi::backend::common::Device* device,
                                          const DescriptorSetLayoutCreateInfo& info)
-    : snap::rhi::DescriptorSetLayout(device, info) {}
+    : snap::rhi::backend::common::DescriptorSetLayout(device, info) {}
 } // namespace snap::rhi::backend::noop

@@ -8,8 +8,8 @@ namespace snap::rhi::backend::metal {
 Framebuffer::Framebuffer(Device* mtlDevice, const snap::rhi::FramebufferCreateInfo& info)
     : snap::rhi::Framebuffer(mtlDevice, info) {
     const auto& renderPassInfo = info.renderPass->getCreateInfo();
-    if (renderPassInfo.subpassCount > 1) {
-        snap::rhi::common::throwException("[SnapRHI Metal] support only 1 subpasss");
+    if (renderPassInfo.subpasses.size() != 1) {
+        snap::rhi::common::throwException("[SnapRHI Metal] support only 1 subpass");
     }
     doesFramebufferHasDepthStencilAttachment =
         renderPassInfo.subpasses[0].depthStencilAttachment.attachment != snap::rhi::AttachmentUnused;

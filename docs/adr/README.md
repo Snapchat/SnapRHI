@@ -7,9 +7,11 @@ This directory contains Architecture Decision Records (ADRs) documenting signifi
 | ADR | Title | Status | Date |
 |-----|-------|--------|------|
 | [ADR-0001](0001-opengl-vulkan-sync.md) | Cross-API GPU Synchronization (OpenGL ⇄ Vulkan) | Accepted | 2025-10-09 |
-| [ADR-0002](0002-timestamp-query-support.md) | Timestamp Query Support | Accepted | 2025-10-30 |
+| [ADR-0002](0002-timestamp-query-support.md) | Timestamp Query Support | Superseded by ADR-0005 (write mechanism) | 2025-10-30 |
 | [ADR-0003](0003-textureinterop-read-write-api.md) | TextureInterop Read/Write API | Accepted | 2025-11-05 |
 | [ADR-0004](0004-explicit-memory-management-buffer-mapping.md) | Explicit Memory Management & Buffer Mapping | Proposed | 2026-01-28 |
+| [ADR-0005](0005-pass-boundary-timestamp-writes.md) | Pass-Boundary Timestamp Writes | Accepted | 2026-06-25 |
+| [ADR-0006](0006-command-pool.md) | Public CommandPool with Recycled Command Buffer Objects | Accepted | 2026-07-14 |
 
 ## About ADRs
 

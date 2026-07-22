@@ -19,17 +19,13 @@ class ShaderLibrary;
  *
  * Specialization constants allow patching constant values into a shader module at pipeline creation time without
  * recompiling the shader source.
- *
- * Backend notes:
- * - Vulkan maps 1:1 to `VkSpecializationMapEntry`.
- * - Metal maps entries to function constants (`MTLFunctionConstantValues`).
- * - OpenGL typically applies specialization constants by injecting preprocessor defines.
  */
 struct SpecializationMapEntry {
     /**
      * @brief Specialization constant ID.
      *
-     * Must be in `[0, snap::rhi::Capabilities::maxSpecializationConstants - 1]`.
+     * Must be unique within @ref SpecializationInfo::pMapEntries and in
+     * `[0, snap::rhi::Capabilities::maxSpecializationConstants - 1]`.
      */
     uint32_t constantID = 0;
 
@@ -50,7 +46,7 @@ struct SpecializationMapEntry {
  * @ref pMapEntries describes how to interpret values stored in the byte buffer pointed to by @ref pData.
  */
 struct SpecializationInfo {
-    /// Number of entries in @ref pMapEntries.
+    /// Number of entries in @ref pMapEntries. Must not exceed `Capabilities::maxSpecializationConstants`.
     uint32_t mapEntryCount = 0;
 
     /// Pointer to an array of @ref SpecializationMapEntry.
@@ -73,7 +69,7 @@ struct SpecializationInfo {
  * A shader module represents a single entry point (function) selected from a @ref ShaderLibrary.
  */
 struct ShaderModuleCreateInfo {
-    /// Backend-specific creation flags.
+    /// Optional creation flags.
     ShaderModuleCreateFlags createFlags = ShaderModuleCreateFlags::None;
 
     /// Shader stage for this entry point.
@@ -82,12 +78,8 @@ struct ShaderModuleCreateInfo {
     /**
      * @brief Entry point name.
      *
-     * Name of the entry point/function inside @ref shaderLibrary.
-     *
-     * Backend notes:
-     * - Vulkan uses this as `VkPipelineShaderStageCreateInfo::pName`.
-     * - Metal uses this to lookup/create an `MTLFunction`.
-     * - OpenGL backends may treat this as the exported entry name and/or use it to select/enable a function.
+     * Name of the entry point/function inside @ref shaderLibrary. It must match an entry point provided by the
+     * library and is used to select the function this module represents.
      */
     std::string_view name;
 
@@ -97,7 +89,8 @@ struct ShaderModuleCreateInfo {
     /**
      * @brief Source library containing the entry point.
      *
-     * Must not be null.
+     * Must not be null. Must stay alive for as long as the created shader module may be used to build a
+     * `RenderPipeline` or `ComputePipeline` — see `Device::createShaderModule()`.
      */
     ShaderLibrary* shaderLibrary = nullptr;
 

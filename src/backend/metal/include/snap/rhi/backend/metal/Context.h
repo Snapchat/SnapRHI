@@ -17,8 +17,21 @@ class Device;
 
 class Context final {
 public:
-    explicit Context(Device* mtlDevice, const snap::rhi::CommandBufferCreateInfo& info);
+    /// Constructs parked: no native command buffer is bound until @ref reset().
+    explicit Context(Device* mtlDevice);
     ~Context();
+
+    /**
+     * Rebinds the context to a fresh native command buffer for `info.commandPool`'s queue.
+     * Must not be called while an encoder is open.
+     */
+    void reset(const snap::rhi::CommandBufferCreateInfo& info);
+
+    /**
+     * Releases the native command buffer reference; the context holds no per-recording state afterwards.
+     * Must not be called while an encoder is open.
+     */
+    void release() noexcept;
 
     SNAP_RHI_ALWAYS_INLINE void useResource(id<MTLResource> __unsafe_unretained resource,
                                             const MTLResourceUsage usage,
@@ -30,11 +43,11 @@ public:
     const id<MTLRenderCommandEncoder>& getRenderEncoder() const;
     void endRender();
 
-    const id<MTLBlitCommandEncoder>& beginBlit();
+    const id<MTLBlitCommandEncoder>& beginBlit(MTLBlitPassDescriptor* descriptor = nil);
     const id<MTLBlitCommandEncoder>& getBlitEncoder() const;
     void endBlit();
 
-    const id<MTLComputeCommandEncoder>& beginCompute();
+    const id<MTLComputeCommandEncoder>& beginCompute(MTLComputePassDescriptor* descriptor = nil);
     const id<MTLComputeCommandEncoder>& getComputeEncoder() const;
     void endCompute();
 

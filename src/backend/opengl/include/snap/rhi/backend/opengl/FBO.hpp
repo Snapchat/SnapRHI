@@ -39,6 +39,14 @@ public:
     FramebufferId assignAndBind(FramebufferTarget target, const FramebufferDescription& description);
     FramebufferId bind(FramebufferTarget target);
 
+    FramebufferId getFramebufferId() const noexcept {
+        return fbo;
+    }
+
+    bool hasFramebufferObject() const noexcept {
+        return fbo != FramebufferId::CurrSurfaceBackbuffer;
+    }
+
 private:
     void bindAttachments(FramebufferTarget target, const FramebufferDescription& description);
     void setFramebufferDescription(FramebufferTarget target, const FramebufferDescription& description);

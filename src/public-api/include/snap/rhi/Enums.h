@@ -12,6 +12,7 @@
 
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -22,9 +23,7 @@ namespace snap::rhi {
 /// @brief Encoding type of a command buffer/encoder.
 enum class EncodingType : uint32_t { None = 0, Blit, Render, Compute };
 
-/**
- * https://registry.khronos.org/vulkan/specs/latest/man/html/VK_WHOLE_SIZE.html
- */
+/// @brief Sentinel size meaning "from the specified offset to the end of the resource".
 constexpr uint32_t WholeSize = 0;
 
 /**
@@ -60,9 +59,8 @@ enum class Result : uint32_t {
 /**
  * @brief Bitmask describing intended buffer usage.
  *
- * Backends use these hints to select API-specific buffer usage flags/targets:
- * - OpenGL selects default bind targets (array/index/uniform/copy/pack/unpack buffers).
- * - Vulkan translates to `VkBufferUsageFlags`.
+ * All intended usages must be declared at buffer creation time; binding or using a buffer in a way that was not
+ * declared is invalid.
  */
 enum class BufferUsage : uint32_t {
     /// No usage specified.
@@ -78,46 +76,34 @@ enum class BufferUsage : uint32_t {
     /// Storage/SSBO-like buffer binding.
     StorageBuffer = 1 << 3,
 
-    /**
-     * @brief Allows buffer <=> buffer copy operations (source).
-     *
-     * Vulkan maps this to `VK_BUFFER_USAGE_TRANSFER_SRC_BIT`.
-     */
+    /// Allows the buffer to be the source of buffer-to-buffer copy operations.
     CopySrc = 1 << 4,
-    /**
-     * @brief Allows buffer <=> buffer copy operations (destination).
-     *
-     * Vulkan maps this to `VK_BUFFER_USAGE_TRANSFER_DST_BIT`.
-     */
+    /// Allows the buffer to be the destination of buffer-to-buffer copy operations.
     CopyDst = 1 << 5,
 
-    /**
-     * @brief Allows buffer <=> texture transfer operations (source).
-     *
-     * OpenGL uses this to choose pack/unpack buffer targets.
-     */
+    /// Allows the buffer to be the source of buffer <=> texture transfer operations.
     TransferSrc = 1 << 6,
-    /**
-     * @brief Allows buffer <=> texture transfer operations (destination).
-     *
-     * OpenGL uses this to choose pack/unpack buffer targets.
-     */
+    /// Allows the buffer to be the destination of buffer <=> texture transfer operations.
     TransferDst = 1 << 7,
 
-    // UNIFORM_TEXEL_BUFFER
-    // STORAGE_TEXEL_BUFFER
-
-    // INDIRECT_BUFFER
+    /**
+     * @brief Allows the buffer to provide GPU-read draw arguments for indirect draws.
+     *
+     * Combine with `StorageBuffer` to let a compute shader write the arguments consumed by
+     * `RenderCommandEncoder::drawIndirect` / `drawIndexedIndirect`.
+     */
+    IndirectBuffer = 1 << 8,
 };
 SNAP_RHI_DEFINE_ENUM_OPS(BufferUsage);
 
 /**
  * @brief Dependency flags controlling how execution/memory dependencies are formed.
- *
- * Mirrors the Vulkan concept of dependency-by-region.
  */
 enum class DependencyFlags {
-    /// Dependencies are framebuffer-local (by region).
+    /// No flags — the dependency is global.
+    None = 0,
+    /// Framebuffer-local: the dependency only orders writes against
+    /// reads operating on the same framebuffer region.
     ByRegion = 1 << 0,
 };
 SNAP_RHI_DEFINE_ENUM_OPS(DependencyFlags);
@@ -142,28 +128,67 @@ enum class PipelineCreateFlags : uint32_t {
 SNAP_RHI_DEFINE_ENUM_OPS(PipelineCreateFlags);
 
 /**
- * @brief Bitmask specifying configuration options during CommandBuffer creation.
+ * @brief Bitmask specifying options for descriptor pool creation.
  */
-enum class CommandBufferCreateFlags : uint32_t {
+enum class DescriptorPoolCreateFlags : uint32_t {
+    /// Default descriptor pool creation behavior.
+    None = 0,
+
     /**
-     * @brief Default behavior.
+     * @brief Descriptor sets allocated from this pool may use post-bind-update (bindless) bindings.
      *
-     * SnapRHI retains strong references to resources used by commands recorded into the command buffer.
+     * Required to allocate any set whose layout has a binding with `DescriptorBindingFlags::PostBindUpdate` (the
+     * binding's descriptor type must also be supported in `Capabilities::bindlessSupport`).
+     */
+    PostBindUpdate = 1 << 0,
+
+    /// Convenience mask of all flags.
+    All = PostBindUpdate
+};
+SNAP_RHI_DEFINE_ENUM_OPS(DescriptorPoolCreateFlags);
+
+/**
+ * @brief Bitmask specifying configuration options during CommandPool creation.
+ */
+enum class CommandPoolCreateFlags : uint32_t {
+    /**
+     * @brief Default pool behavior.
+     *
+     * Recordings are discarded pool-wide (`CommandPool::reset()`) or when a command buffer is released back to the
+     * pool; resetting individual command buffers is not permitted. SnapRHI retains resources referenced by recordings
+     * and keeps submitted command buffers alive until their GPU work completes.
      */
     None = 0,
 
     /**
-     * @brief Disables automatic resource reference counting for encoded commands.
-     *
-     * Backends use this flag to skip retaining resources for residency tracking (except when slow validations are
-     * enabled).
-     *
-     * @warning The application must ensure resources referenced by the command buffer remain alive until GPU execution
-     * completes.
+     * @brief Permits resetting individual command buffers via `CommandBuffer::reset()`.
      */
-    UnretainedResources = 1 << 0,
+    AllowCommandBufferReset = 1 << 0,
+
+    /**
+     * @brief Command buffers allocated from the pool are short-lived: recorded, submitted once and reset or released
+     * shortly after.
+     *
+     * Recording storage that grew beyond `CommandPoolCreateInfo::commandMemorySize` may be released when a command
+     * buffer is recycled instead of being retained for reuse. Implementations may also select allocation strategies
+     * tuned for single-use recordings.
+     */
+    Transient = 1 << 1,
+
+    /**
+     * @brief Disables automatic lifetime retention for command buffers and resources used by their recordings.
+     *
+     * The application must keep every command buffer allocated from the pool, and every resource referenced by those
+     * command buffers, alive until all GPU work submitted with them completes. This mode avoids strong-reference
+     * tracking and is intended for applications that manage GPU resource lifetimes explicitly. Validation may observe
+     * these lifetimes without extending them.
+     */
+    UnretainedResources = 1 << 2,
+
+    /// Convenience mask of all flags.
+    All = AllowCommandBufferReset | Transient | UnretainedResources
 };
-SNAP_RHI_DEFINE_ENUM_OPS(CommandBufferCreateFlags);
+SNAP_RHI_DEFINE_ENUM_OPS(CommandPoolCreateFlags);
 
 /**
  * @brief Bitmask controlling shader module creation behavior.
@@ -196,10 +221,9 @@ enum class DeviceCreateFlags : uint32_t {
     ReclaimAsync = 1 << 0,
 
     /**
-     * @brief Enables backend debug callbacks when supported.
+     * @brief Enables driver/debug-layer message callbacks when supported.
      *
-     * Example:
-     * - OpenGL uses this to enable KHR_debug/EGL_KHR_debug callbacks when available.
+     * May be a no-op on devices that do not expose a debug callback mechanism.
      */
     EnableDebugCallback = 1 << 1,
 };
@@ -207,8 +231,6 @@ SNAP_RHI_DEFINE_ENUM_OPS(DeviceCreateFlags);
 
 /**
  * @brief Bitmask specifying memory access types participating in a memory dependency.
- *
- * This is modeled after Vulkan `VkAccessFlagBits`.
  */
 enum class AccessFlags {
     None = 0,
@@ -228,12 +250,13 @@ enum class AccessFlags {
     HostWrite = 1 << 12,
     MemoryRead = 1 << 13,
     MemoryWrite = 1 << 14,
+    IndirectCommandRead = 1 << 15,
 
     /// Convenience mask representing all access bits.
     All = IndexRead | VertexAttributeRead | UniformRead | ShaderRead | ShaderWrite | ColorAttachmentRead |
           ColorAttachmentWrite | DepthStencilAttachmentRead | DepthStencilAttachmentWrite | TransferRead |
-          TransferWrite | HostRead | HostWrite | MemoryRead | MemoryWrite,
-    Count = 15
+          TransferWrite | HostRead | HostWrite | MemoryRead | MemoryWrite | IndirectCommandRead,
+    Count = 16
 };
 SNAP_RHI_DEFINE_ENUM_OPS(AccessFlags);
 
@@ -251,13 +274,13 @@ constexpr std::string_view AccessFlagsToStr[] = {"IndexRead",
                                                  "HostRead",
                                                  "HostWrite",
                                                  "MemoryRead",
-                                                 "MemoryWrite"};
+                                                 "MemoryWrite",
+                                                 "IndirectCommandRead"};
 
 /**
  * @brief Converts an `snap::rhi::AccessFlags` value to a human-readable string.
  *
- * This helper is primarily intended for debug/validation logging (for example in the OpenGL command encoder debug
- * output).
+ * This helper is primarily intended for debug/validation logging.
  *
  * @param accessFlags Access flags value.
  * @return A string representation:
@@ -418,8 +441,6 @@ enum class ShaderStage : uint32_t {
 
 /**
  * @brief Pipeline stage bitmask used for barrier-like operations.
- *
- * Modeled after Vulkan `VkPipelineStageFlagBits`.
  */
 enum class PipelineStageBits : uint32_t {
     None = 0,
@@ -437,13 +458,12 @@ enum class PipelineStageBits : uint32_t {
     HostBit = 1u << 10,
     AllGraphicsBit = 1u << 11,
     AllCommandsBit = 1u << 12,
+    DrawIndirectBit = 1u << 13,
 };
 SNAP_RHI_DEFINE_ENUM_OPS(PipelineStageBits);
 
 /**
  * @brief Shader stage bitmask.
- *
- * Modeled after Vulkan `VkShaderStageFlagBits`.
  */
 enum class ShaderStageBits : uint32_t {
     None = 0,
@@ -540,12 +560,87 @@ enum class TextureType : uint32_t {
  * @brief Bitmask controlling layered rendering semantics.
  */
 enum class LayerRenderingTypeBits : uint32_t {
+    /// No layered-rendering method selected.
+    None = 0,
     /// Use instancing to render layers.
     WithInstancing = 1 << 0,
     /// Use shader invocations / built-ins to select layer.
     WithShaderInvocations = 1 << 1,
 };
 SNAP_RHI_DEFINE_ENUM_OPS(LayerRenderingTypeBits);
+
+/**
+ * @brief Logical layout of a texture's memory contents.
+ *
+ * SnapRHI tracks textures through a small set of well-defined layouts. Each layout describes how the GPU is allowed to
+ * access the texture and what the contents represent in memory. Operations such as @ref TextureLayout::ColorAttachment,
+ * @ref TextureLayout::ShaderReadOnly, or @ref TextureLayout::TransferDst typically each require the texture to be in
+ * the matching layout for correctness and/or optimal performance.
+ *
+ * @note @ref TextureLayout::Undefined indicates *unknown* contents — using a texture in the @ref Undefined layout as a
+ * source of data is invalid; using it as an `oldLayout` means "I don't care about the existing contents and they may be
+ * discarded".
+ */
+enum class TextureLayout : uint32_t {
+    /**
+     * @brief Contents are undefined / discardable.
+     *
+     * Valid as an @p oldLayout for a transition (the contents will be discarded). Not valid as a source of reads.
+     */
+    Undefined = 0,
+
+    /**
+     * @brief Generic layout that supports any access type.
+     *
+     * The texture may be sampled, stored, copied from/to, or used as an attachment. This layout is the most permissive
+     * but may also be the least efficient on backends that prefer specialized layouts.
+     */
+    General,
+
+    /**
+     * @brief Optimal layout when the texture is used as a color attachment.
+     *
+     * Valid for textures with @ref TextureUsage::ColorAttachment.
+     */
+    ColorAttachmentOptimal,
+
+    /**
+     * @brief Optimal layout when the texture is used as a depth/stencil attachment with read+write access.
+     *
+     * Valid for textures with @ref TextureUsage::DepthStencilAttachment.
+     */
+    DepthStencilAttachmentOptimal,
+
+    /**
+     * @brief Optimal layout when the texture is used as a depth/stencil attachment with read-only access.
+     *
+     * Allows simultaneous sampling of the depth/stencil aspect while it is bound as a read-only attachment.
+     */
+    DepthStencilReadOnlyOptimal,
+
+    /**
+     * @brief Optimal layout when the texture is sampled by a shader (read-only).
+     *
+     * Valid for textures with @ref TextureUsage::Sampled.
+     */
+    ShaderReadOnlyOptimal,
+
+    /**
+     * @brief Optimal layout when the texture is the source of a copy/blit operation.
+     *
+     * Valid for textures with @ref TextureUsage::TransferSrc.
+     */
+    TransferSrcOptimal,
+
+    /**
+     * @brief Optimal layout when the texture is the destination of a copy/blit/clear operation.
+     *
+     * Valid for textures with @ref TextureUsage::TransferDst.
+     */
+    TransferDstOptimal,
+
+    Count
+};
 
 /**
  * @brief Bitmask describing intended texture usage.
@@ -655,6 +750,7 @@ enum class StencilMask : uint32_t {
  */
 enum class IndexType : uint32_t {
     None = 0,
+    UInt8, // gated: Capabilities::isUInt8IndexSupported
     UInt16,
     UInt32,
 
@@ -853,6 +949,63 @@ enum class DescriptorType : uint32_t {
 };
 
 /**
+ * @brief Per-binding behavior flags for bindless bindings. `None` is a classic binding; the other flags require the
+ * descriptor type's bit in `Capabilities::bindlessSupport` AND the flag itself in
+ * `Capabilities::bindlessBindingFlags` (see `snap::rhi::areBindingFlagsSupported`).
+ */
+enum class DescriptorBindingFlags : uint32_t {
+    None = 0,
+    /**
+     * @brief Descriptors may be written after the set is bound (and while in flight); needs a pool created with
+     * `DescriptorPoolCreateFlags::PostBindUpdate`.
+     */
+    PostBindUpdate = 1u << 0,
+    /** @brief Not all array elements need be written before use; the shader must only index written elements. */
+    PartiallyBound = 1u << 1,
+    /** @brief Array size is chosen at allocation (≤ the layout's `descriptorCount`); valid only on the binding with
+     * the largest binding number. */
+    VariableDescriptorCount = 1u << 2,
+};
+SNAP_RHI_DEFINE_ENUM_OPS(DescriptorBindingFlags);
+
+/**
+ * @brief Bitmask of descriptor types usable as bindless descriptor arrays; see `Capabilities::bindlessSupport`.
+ *
+ * A set bit means array bindings (`DescriptorSetLayoutBinding::descriptorCount > 1`), post-bind updates and
+ * non-uniform in-shader indexing are available for that descriptor type. PartiallyBound / VariableDescriptorCount
+ * availability is reported separately in `Capabilities::bindlessBindingFlags`. Dynamic-offset buffer types can never
+ * be bindless and have no bit.
+ */
+enum class BindlessSupportBits : uint32_t {
+    None = 0,
+    Sampler = 1u << 0,
+    SampledTexture = 1u << 1,
+    StorageTexture = 1u << 2,
+    UniformBuffer = 1u << 3,
+    StorageBuffer = 1u << 4,
+};
+SNAP_RHI_DEFINE_ENUM_OPS(BindlessSupportBits);
+
+/// @brief `BindlessSupportBits` bit matching @p descriptorType; `None` for types that can never be bindless
+/// (`Undefined` and the dynamic-offset buffer types).
+[[nodiscard]] constexpr BindlessSupportBits toBindlessSupportBit(DescriptorType descriptorType) noexcept {
+    switch (descriptorType) {
+        case DescriptorType::Sampler:
+            return BindlessSupportBits::Sampler;
+        case DescriptorType::SampledTexture:
+            return BindlessSupportBits::SampledTexture;
+        case DescriptorType::StorageTexture:
+            return BindlessSupportBits::StorageTexture;
+        case DescriptorType::UniformBuffer:
+            return BindlessSupportBits::UniformBuffer;
+        case DescriptorType::StorageBuffer:
+            return BindlessSupportBits::StorageBuffer;
+        default:
+            return BindlessSupportBits::None;
+    }
+}
+
+/**
  * @brief Pipeline bind point.
  */
 enum class PipelineBindPoint : uint32_t {
@@ -888,9 +1041,9 @@ enum class API : uint32_t {
  * @brief Indicates how a backend defines the origin of texture coordinates.
  */
 enum class TextureOriginConvention : uint32_t {
-    /// Origin is at top-left (Metal/Vulkan).
+    /// Origin is at the top-left corner.
     TopLeft,
-    /// Origin is at bottom-left (OpenGL).
+    /// Origin is at the bottom-left corner.
     BottomLeft,
 
     Count
@@ -899,21 +1052,18 @@ enum class TextureOriginConvention : uint32_t {
 /**
  * @brief Describes the normalized device coordinate (NDC) layout conventions.
  *
- * Different graphics APIs use different conventions for ndc-space coordinates:
- * - Y-axis direction varies: OpenGL/DirectX/Metal use Y-up, Vulkan uses Y-down
- * - Depth range varies: OpenGL uses [-1, 1], others use [0, 1]
- *
- * This struct captures both aspects to enable proper coordinate transformations
- * in cross-API rendering code.
+ * Conventions vary by device: the clip-space Y axis may grow upward or downward, and the
+ * post-projection depth range may be [-1, 1] or [0, 1]. Query the active device's layout and use
+ * it to apply the correct coordinate transformations in portable rendering code.
  */
 struct NDCLayout {
     /**
      * @brief Clip-space Y-axis direction.
      */
     enum class YAxis : uint8_t {
-        /// Y grows upward (standard Cartesian) — OpenGL, DirectX, Metal.
+        /// Y grows upward (standard Cartesian).
         Up,
-        /// Y grows downward — Vulkan.
+        /// Y grows downward.
         Down
     };
 
@@ -921,9 +1071,9 @@ struct NDCLayout {
      * @brief NDC-space depth (Z) range after projection.
      */
     enum class DepthRange : uint8_t {
-        /// Depth in [-1, 1] — OpenGL (legacy/compatibility).
+        /// Depth in [-1, 1].
         MinusOneToOne,
-        /// Depth in [0, 1] — Vulkan, DirectX, Metal.
+        /// Depth in [0, 1].
         ZeroToOne
     };
 
@@ -941,7 +1091,8 @@ struct NDCLayout {
     X(Undefined), X(Texture), X(Buffer), X(CommandBuffer), X(CommandQueue), X(Fence), X(Semaphore), X(Framebuffer),    \
         X(RenderPass), X(ComputePipeline), X(RenderPipeline), X(Sampler), X(ShaderLibrary), X(ShaderModule),           \
         X(DescriptorSet), X(DescriptorSetLayout), X(DescriptorPool), X(PipelineCache), X(DeviceContext),               \
-        X(PipelineLayout), X(DebugMessenger), X(ComputeCommandEncoder), X(RenderCommandEncoder), X(QueryPool)
+        X(PipelineLayout), X(DebugMessenger), X(ComputeCommandEncoder), X(RenderCommandEncoder), X(QueryPool),         \
+        X(CommandPool)
 
 #define SNAP_RHI_RESOURCE_TYPE_ENUM(name) name
 enum class ResourceType : uint32_t {
@@ -983,7 +1134,8 @@ enum class ReportLevel : uint32_t {
     Warning, // Message about behavior that is not necessarily an error, but very likely a bug in your application
     PerformanceWarning, // Same as "Warning", but also indicates a potential cause of performance degradation
     Error,              // Message about behavior that is invalid and may cause crashes
-    CriticalError,      // Message about behavior that is definitely invalid and will cause crashes(like pAssert)
+    CriticalError, // Behavior that is definitely invalid and will cause crashes. Never filtered: reported (and thrown)
+                   // in every configuration, regardless of the enabled tags and report level
 
     Count
 };
@@ -1140,20 +1292,19 @@ inline std::string convertToString(snap::rhi::ValidationTag tag) {
     auto val = static_cast<uint64_t>(tag);
 
     while (val != 0) {
-        auto bit_index = std::countr_zero(val);
+        const std::size_t bitIndex = std::countr_zero(val);
 
         if (!first)
             result += " | ";
 
-        // Safety check: ensure the bit index is within our generated count
-        if (bit_index < ValidationTagStr.size()) {
-            result += ValidationTagStr[bit_index];
+        if (bitIndex < ValidationTagStr.size()) {
+            result += ValidationTagStr[bitIndex];
         } else {
-            result += "Unknown(" + std::to_string(bit_index) + ")";
+            result += "Unknown(" + std::to_string(bitIndex) + ")";
         }
 
         first = false;
-        val &= ~(1ull << bit_index);
+        val &= ~(1ull << bitIndex);
     }
     return result;
 }
@@ -1164,6 +1315,28 @@ inline std::string convertToString(snap::rhi::ValidationTag tag) {
  * @brief Sentinel value used to represent an unused attachment index.
  */
 constexpr uint32_t AttachmentUnused = ~(0u);
+
+/**
+ * @brief Sentinel subpass index that refers to the work scheduled before / after the render pass
+ *        rather than to any subpass declared inside it.
+ *
+ * Use as @ref SubpassDependency::srcSubpass to express "any command submitted before this render
+ * pass begins" or as @ref SubpassDependency::dstSubpass to express "any command submitted after
+ * this render pass ends". The pair `(SubpassExternal, 0)` is the canonical way to declare a
+ * dependency on prior work; the pair `(N-1, SubpassExternal)` for the last subpass declares a
+ * dependency that subsequent work outside the pass observes.
+ *
+ * A dependency that references @ref SubpassExternal on either end is sometimes called an
+ * *external* dependency. It is distinct from an inter-subpass dependency, which references two
+ * subpasses declared inside the same render pass.
+ *
+ * @note Without an explicit external dependency a renderer can only assume the default
+ *       conservative ordering, which on some backends/devices serializes by accident and on
+ *       others does not — leaving prior writes potentially unsynchronized with the render pass's
+ *       reads/writes. Declare external dependencies explicitly whenever the render pass's
+ *       attachments are produced or consumed outside the pass.
+ */
+constexpr uint32_t SubpassExternal = ~(0u);
 
 using APIVersionType = uint32_t;
 
@@ -1239,61 +1412,48 @@ struct APIDescription {
     constexpr friend auto operator<=>(APIDescription, APIDescription) noexcept = default;
 };
 
-// https://www.khronos.org/registry/vulkan/specs/1.2-extensions/man/html/VkFormatFeatureFlagBits.html
+/**
+ * @brief Bitmask describing the operations a pixel format supports on the current device.
+ *
+ * Support varies by device and format; query `snap::rhi::PixelFormatProperties::textureFeatures` before relying on an
+ * operation.
+ */
 enum class FormatFeatures : uint32_t {
     None = 0u,
 
     Sampled = (1u << 0),
 
     /**
-     * Specifies that an texture can be used with a sampler that has either of magFilter or minFilter set to
-     * Filter::Linear, or mipmapMode set to MipMapMode::Linear.
+     * Specifies that a texture can be used with a sampler that has a min/mag filter of
+     * `SamplerMinMagFilter::Linear` or a mip filter of `SamplerMipFilter::Linear`.
      *
      * If the format being queried is a depth/stencil format, this bit only specifies that the depth aspect (not the
-     * stencil aspect) of an image of this format supports linear filtering.
-     *
-     * Vulkan:
-     *      VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
-     *
-     * OpenGL:
-     *      Some texture format extensions may require only nearest filter
-     *
-     * Metal:
-     *      No restrictions
+     * stencil aspect) of a texture of this format supports linear filtering.
      */
     SampledFilterLinear = (1u << 1) | Sampled,
 
     /**
-     * Specifies that an texture can be used only as a framebuffer color attachment
+     * Specifies that a texture can be used as a framebuffer color attachment.
      */
     ColorRenderable = (1u << 2),
 
     /**
-     * Specifies that an texture can be used as a framebuffer color attachment that supports blending
-     *
-     * Vulkan:
-     *      VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
-     *
-     * OpenGL:
-     *      No restrictions (all renderable texture can use blend)
-     *
-     * Metal:
-     *      https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
+     * Specifies that a texture can be used as a framebuffer color attachment that supports blending.
      */
     ColorRenderableBlend = (1u << 3) | ColorRenderable,
 
     /**
-     * Specifies that an texture can be used as a framebuffer depth/stencil attachment.
+     * Specifies that a texture can be used as a framebuffer depth/stencil attachment.
      */
     DepthStencilRenderable = (1u << 4),
 
     /**
-     * Specifies that an texture can be used as a source image for only image copy commands(texture <-> texture).
+     * Specifies that a texture can be used as the source of texture <-> texture copy commands.
      */
     BlitSrc = (1u << 5),
 
     /**
-     * Specifies that an texture can be used as a destination image for only image copy commands(texture <-> texture).
+     * Specifies that a texture can be used as the destination of texture <-> texture copy commands.
      */
     BlitDst = (1u << 6),
 
@@ -1303,19 +1463,19 @@ enum class FormatFeatures : uint32_t {
     Resolve = (1u << 7),
 
     /**
-     * Specifies that an texture can be used as a source image for transfer commands (texture -> buffer).
+     * Specifies that a texture can be used as the source of transfer commands (texture -> buffer).
      */
     TransferSrc = (1u << 8),
 
     /**
-     * Specifies that an texture can be used as a destination image for transfer commands (buffer -> texture).
+     * Specifies that a texture can be used as the destination of transfer commands (buffer -> texture)
      * and clear commands.
      */
     TransferDst = (1u << 9),
 
     /**
-     * Specifies that an texture can be used as a storage texture.
-     * */
+     * Specifies that a texture can be used as a storage texture.
+     */
     Storage = (1u << 10)
 };
 SNAP_RHI_DEFINE_ENUM_OPS(FormatFeatures);
@@ -1346,34 +1506,17 @@ enum class StencilFace : uint32_t {
     FrontAndBack,
 };
 
-/**
- * @brief Where to place a timestamp relative to a measured workload.
- */
-enum class TimestampLocation {
-    /**
-     * @brief Marks the *beginning* of a block of work to be measured.
-     * Guarantees the timestamp is recorded *before* subsequent work begins.
-     */
-    Start = 0,
-
-    /**
-     * @brief Marks the *end* of a block of work to be measured.
-     * Guarantees the timestamp is recorded *after* all previous work has finished.
-     */
-    End
-};
-
+// Indexed by shader-stage bit position (see ShaderStage): bit (1u << i) maps to entry [i].
 constexpr std::string_view ShaderStageBitsToStr[] = {
-    "None",
     "Vertex",
     "Fragment",
-    "AllGraphics",
+    "Compute",
 };
 
 /**
  * @brief Converts pipeline stage bits to a human-readable string.
  *
- * Currently used for OpenGL validation/debug logging.
+ * This helper is primarily intended for debug/validation logging.
  *
  * @param pipelineStage Stage bitmask.
  * @return String representation. Currently returns the numeric value.
@@ -1399,7 +1542,7 @@ inline std::string getShaderStageBitsStr(const ShaderStageBits shaderStage) {
     std::string shaderStageBitsString;
 
     // Create a string representation list of shader stage names that are set in shaderStageBits
-    for (uint32_t i = 0; i < static_cast<uint32_t>(ShaderStageBits::Count); ++i) {
+    for (uint32_t i = 0; i < static_cast<uint32_t>(ShaderStage::Count); ++i) {
         if ((static_cast<uint32_t>(shaderStage) & (1u << i)) != 0) {
             if (!shaderStageBitsString.empty()) {
                 shaderStageBitsString += ", ";

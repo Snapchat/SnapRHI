@@ -3,6 +3,8 @@
 #include "snap/rhi/Enums.h"
 #include "snap/rhi/ObjectDebugMarkers.h"
 
+#include <memory>
+
 namespace snap::rhi {
 class Device;
 
@@ -14,8 +16,11 @@ class Device;
  * - a resource type tag for diagnostics;
  * - optional capture of a creation stacktrace;
  * - a uniform interface for reporting CPU and GPU/driver memory usage.
+ *
+ * Device-created instances support `shared_from_this()` and `weak_from_this()`. Calling `shared_from_this()` on an
+ * object that is not owned by a `std::shared_ptr` throws `std::bad_weak_ptr`.
  */
-class DeviceChild : public ObjectDebugMarkers {
+class DeviceChild : public ObjectDebugMarkers, public std::enable_shared_from_this<DeviceChild> {
 public:
     DeviceChild(Device* device, snap::rhi::ResourceType resourceType);
     ~DeviceChild() override = default;

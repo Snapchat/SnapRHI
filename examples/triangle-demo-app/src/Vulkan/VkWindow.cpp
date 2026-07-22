@@ -10,11 +10,12 @@
 // Key Concepts:
 // 1. Swapchain Management: Creates and manages a Vulkan swapchain for presentation.
 // 2. External Texture Wrapping: Wraps swapchain VkImages as snap::rhi::Texture using the
-//    Device::createTexture(info, VkImage, isOwner, layout) API.
-// 3. Layout Management: By specifying VK_IMAGE_LAYOUT_PRESENT_SRC_KHR as the default
-//    layout when creating swapchain textures, SnapRHI will automatically transition
-//    images to presentation-ready layout after rendering. This eliminates the need for
-//    manual layout transitions in the presentation path.
+//    Device::createTexture(info, VkImage, isOwner) API.
+// 3. Layout Management: SnapRHI does not track image layouts implicitly, so this window owns
+//    the swapchain image transitions: UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL before rendering and
+//    COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC_KHR before presenting. PRESENT_SRC_KHR has no
+//    snap::rhi::TextureLayout equivalent, so both are recorded as native VkImageMemoryBarriers on
+//    the frame's command buffer.
 // 4. Frame-Based Synchronization: Uses a rotating frame index independent of the swapchain
 //    image index. This is essential because vkAcquireNextImageKHR requires a semaphore
 //    with no pending operations, but we don't know which image we'll get until after
@@ -33,6 +34,7 @@
 
 #include <snap/rhi/CommandQueue.hpp>
 #include <snap/rhi/backend/common/Utils.hpp>
+#include <snap/rhi/backend/vulkan/CommandBuffer.h>
 #include <snap/rhi/backend/vulkan/CommandQueue.h>
 #include <snap/rhi/backend/vulkan/Device.h>
 #include <snap/rhi/backend/vulkan/DeviceFactory.h>
@@ -251,6 +253,12 @@ VkWindow::VkWindow(const std::string& title, int width, int height)
     createSwapchain();
     createSyncObjects();
 
+    // One command buffer is alive per frame; size the pool to cover all frames in flight.
+    commandPool = device->createCommandPool({
+        .commandQueue = commandQueue,
+        .maxCommandBuffers = maxFramesInFlight + 1,
+    });
+
     // --- Create Demo Renderer ---
     triangleRenderer = std::make_unique<TriangleRenderer>(device);
 }
@@ -267,6 +275,8 @@ VkWindow::~VkWindow() {
 
     // Surface must be destroyed before the device (which owns the instance)
     vkDestroySurfaceKHR(instance, surface, nullptr);
+
+    commandPool.reset();
 
     // Release the SnapRHI device (destroys Vulkan instance/device)
     device.reset();
@@ -351,96 +361,10 @@ void VkWindow::createSwapchain() {
         .format = vkFormatToPixelFormat(swapchainFormat),
     };
 
-    swapchainTextures.reserve(maxFramesInFlight);
-    for (uint32_t i = 0; i < maxFramesInFlight; ++i) {
-        swapchainTextures.push_back(
-            vkDevice->createTexture(textureDesc, swapchainImages[i], false, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR));
+    swapchainTextures.reserve(swapchainImages.size());
+    for (VkImage image : swapchainImages) {
+        swapchainTextures.push_back(vkDevice->createTexture(textureDesc, image, false));
     }
-
-    // --- Initial Layout Transition ---
-    // Swapchain images are created in UNDEFINED layout. We must transition them to
-    // PRESENT_SRC_KHR to match the default layout we told SnapRHI about.
-    // This is a one-time operation per swapchain creation.
-    transitionSwapchainImagesToPresent();
-}
-
-void VkWindow::transitionSwapchainImagesToPresent() {
-    // Create a temporary command buffer for the initial layout transitions
-    auto* vkCommandQueue =
-        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandQueue>(commandQueue);
-    VkQueue queue = vkCommandQueue->getQueue();
-
-    VkCommandPoolCreateInfo poolInfo{};
-    poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-    poolInfo.queueFamilyIndex = 0;
-
-    VkCommandPool tempPool;
-    if (vkCreateCommandPool(logicalDevice, &poolInfo, nullptr, &tempPool) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to create temporary command pool");
-    }
-
-    VkCommandBufferAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    allocInfo.commandPool = tempPool;
-    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocInfo.commandBufferCount = 1;
-
-    VkCommandBuffer cmdBuffer;
-    vkAllocateCommandBuffers(logicalDevice, &allocInfo, &cmdBuffer);
-
-    VkCommandBufferBeginInfo beginInfo{};
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmdBuffer, &beginInfo);
-
-    // Transition all swapchain images from UNDEFINED to PRESENT_SRC_KHR
-    std::vector<VkImageMemoryBarrier> barriers(swapchainImages.size());
-    for (size_t i = 0; i < swapchainImages.size(); ++i) {
-        barriers[i] = {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-            .srcAccessMask = 0,
-            .dstAccessMask = 0,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = swapchainImages[i],
-            .subresourceRange =
-                {
-                    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                    .baseMipLevel = 0,
-                    .levelCount = 1,
-                    .baseArrayLayer = 0,
-                    .layerCount = 1,
-                },
-        };
-    }
-
-    vkCmdPipelineBarrier(cmdBuffer,
-                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                         0,
-                         0,
-                         nullptr,
-                         0,
-                         nullptr,
-                         static_cast<uint32_t>(barriers.size()),
-                         barriers.data());
-
-    vkEndCommandBuffer(cmdBuffer);
-
-    // Submit and wait for completion
-    VkSubmitInfo submitInfo{};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &cmdBuffer;
-
-    vkQueueSubmit(queue, 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(queue);
-
-    // Cleanup temporary resources
-    vkDestroyCommandPool(logicalDevice, tempPool, nullptr);
 }
 
 void VkWindow::cleanupSwapchain() {
@@ -555,8 +479,52 @@ FrameGuard VkWindow::acquireFrame() {
 
     // Step 4: Create command buffer for this frame
     auto commandBuffer = device->createCommandBuffer({
-        .commandQueue = commandQueue,
+        .commandPool = commandPool.get(),
     });
+
+    // SnapRHI no longer tracks image layouts implicitly, so this Vulkan-specific window drives the
+    // swapchain image transitions itself, recorded directly on the frame's command buffer:
+    //   - here, before the renderer records: UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL. The renderer
+    //     clears on load, so the previous contents are discarded and UNDEFINED is a valid old layout
+    //     every frame, regardless of what the previous frame or a swapchain recreate left behind.
+    //   - after rendering, in the submit callback: COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC_KHR.
+    // PRESENT_SRC_KHR has no snap::rhi::TextureLayout equivalent, so both transitions are emitted as
+    // native VkImageMemoryBarriers. Recording here (before acquireFrame returns) guarantees the
+    // barrier precedes the renderer's commands on the single underlying VkCommandBuffer.
+    {
+        auto* vkCommandBuffer =
+            snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer.get());
+
+        const VkImageMemoryBarrier toColorAttachment{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = 0,
+            .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = swapchainImages[currentImageIndex],
+            .subresourceRange =
+                {
+                    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                    .baseMipLevel = 0,
+                    .levelCount = 1,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1,
+                },
+        };
+
+        vkCmdPipelineBarrier(vkCommandBuffer->getCommandBuffer(),
+                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             0,
+                             0,
+                             nullptr,
+                             0,
+                             nullptr,
+                             1,
+                             &toColorAttachment);
+    }
 
     auto renderTarget = swapchainTextures[currentImageIndex];
 
@@ -588,6 +556,42 @@ FrameGuard VkWindow::acquireFrame() {
         snap::rhi::Semaphore* signalSemaphores[] = {renderFinishedSemaphores[frameIndex].get()};
         snap::rhi::CommandBuffer* cmdBuffers[] = {cmdBuffer.get()};
         snap::rhi::PipelineStageBits waitStages[] = {snap::rhi::PipelineStageBits::ColorAttachmentOutputBit};
+
+        // The renderer left the swapchain image in COLOR_ATTACHMENT_OPTIMAL. Transition it to
+        // PRESENT_SRC_KHR for vkQueuePresentKHR. Recorded natively (no TextureLayout for PRESENT_SRC)
+        // and appended here, before submit seals recording on the command buffer.
+        {
+            auto* vkCmdBuffer =
+                snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(cmdBuffer.get());
+            const VkImageMemoryBarrier toPresent{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                .dstAccessMask = 0,
+                .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = swapchainImages[imageIndex],
+                .subresourceRange =
+                    {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                        .baseMipLevel = 0,
+                        .levelCount = 1,
+                        .baseArrayLayer = 0,
+                        .layerCount = 1,
+                    },
+            };
+            vkCmdPipelineBarrier(vkCmdBuffer->getCommandBuffer(),
+                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                 0,
+                                 0,
+                                 nullptr,
+                                 0,
+                                 nullptr,
+                                 1,
+                                 &toPresent);
+        }
 
         commandQueue->submitCommands(waitSemaphores,
                                      waitStages,

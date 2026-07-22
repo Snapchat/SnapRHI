@@ -12,10 +12,8 @@ namespace snap::rhi {
  *
  * @param info Message payload describing source/severity and textual description.
  *
- * @note Backend behavior
- * - OpenGL uses the KHR_debug/Debug Output mechanism and fans out messages to all active `DebugMessenger` instances.
- * - Some backends may invoke this callback from an internal thread or from within command submission; implementations
- *   should therefore avoid blocking for long periods.
+ * @note The callback may be invoked from an internal thread or from within command submission; it should therefore be
+ * thread-safe and avoid blocking for long periods.
  */
 using DebugMessengerCallback = std::function<void(const snap::rhi::DebugCallbackInfo&)>;
 

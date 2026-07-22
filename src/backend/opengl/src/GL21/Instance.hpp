@@ -110,6 +110,7 @@ public:
                                     GLint* params);
 
     static void memoryBarrierByRegion(GLbitfield barriers);
+    static void memoryBarrier(GLbitfield barriers);
 
     static void discardFramebuffer(snap::rhi::backend::opengl::FramebufferTarget target,
                                    GLsizei numAttachments,
@@ -154,6 +155,8 @@ public:
     static void drawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei primcount);
     static void drawElementsInstanced(
         GLenum mode, GLsizei count, GLenum type, const void* indices, GLsizei instancecount);
+    static void drawArraysIndirect(GLenum mode, const void* indirect);
+    static void drawElementsIndirect(GLenum mode, GLenum type, const void* indirect);
     static void vertexAttribDivisor(GLuint index, GLuint divisor);
 
     static void vertexAttribI4iv(GLuint index, const GLint* v);

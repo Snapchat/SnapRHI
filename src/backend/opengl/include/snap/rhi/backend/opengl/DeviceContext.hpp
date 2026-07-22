@@ -57,6 +57,7 @@ public:
     }
 
     snap::rhi::DeviceContext::Guard makeCurrent();
+    static snap::rhi::DeviceContext::Guard releaseCurrent();
     virtual void* getNativeContext() const override {
         return glContext.getGLContext();
     }
@@ -68,6 +69,9 @@ public:
     void clearInternalResources() override;
 
     FramebufferId bindFramebuffer(FramebufferTarget target, const FramebufferDescription& description);
+    /// Debug-only, expensive, and not thread-safe. Returns GL framebuffer IDs retained by this context.
+    /// Caller must externally synchronize with FBO binding, pool cleanup, and context resource cleanup.
+    std::vector<FramebufferId> getAliveFramebufferIds() const;
     void freeUnusedFBOs();
 
     std::vector<uint32_t>& getDataAlignmentCache();
@@ -82,12 +86,19 @@ public:
         return !explicitFenceFlush;
     }
 
+    /// \brief Size of the framebuffer object pool for this context. \c 0 means the pool is disabled.
+    [[nodiscard]] uint8_t getFramebufferPoolSize() const noexcept {
+        return framebufferPoolSize;
+    }
+
 private:
     void deleteDCResources();
 
     snap::rhi::backend::opengl::Context glContext;
     snap::rhi::backend::opengl::Profile& gl;
     const snap::rhi::backend::common::ValidationLayer& validationLayer;
+    // Declared before fboPool: its constructor reads getFramebufferPoolSize() during DeviceContext construction.
+    const uint8_t framebufferPoolSize = 0;
 
     GLuint vao = GL_NONE;
     std::array<std::shared_ptr<FBO>, static_cast<uint32_t>(FramebufferTarget::Count)> fbos;

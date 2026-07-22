@@ -9,14 +9,9 @@ namespace snap::rhi {
 /**
  * @brief Interface for inserting hierarchical debug markers into command encoders.
  *
- * Debug groups are used by GPU debuggers and profilers to present a nested call hierarchy (for example RenderDoc,
- * Xcode GPU tools, vendor-specific profilers).
- *
- * Backend notes:
- * - OpenGL: records marker commands into the command stream when `SNAP_RHI_ENABLE_DEBUG_LABELS` is enabled.
- * - Metal: forwards to `-[MTLCommandEncoder pushDebugGroup:]` / `popDebugGroup` when enabled.
- * - Vulkan: currently implemented as a no-op (placeholders for `vkCmdBeginDebugUtilsLabelEXT`).
- * - noop: no-op.
+ * Debug groups are used by GPU debuggers and profilers to present a nested call hierarchy. They have no effect on
+ * rendering results, and support is best-effort: implementations without native marker support treat these calls as
+ * no-ops. Markers are recorded only when `SNAP_RHI_ENABLE_DEBUG_LABELS` is enabled at build time.
  */
 class EncoderDebugMarkers : public snap::rhi::common::NonCopyable {
 public:

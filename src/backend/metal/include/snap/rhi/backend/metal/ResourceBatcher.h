@@ -1,5 +1,5 @@
 //
-//  Context.h
+//  ResourceBatcher.h
 //  SnapRHI
 //
 //  Created by Vladyslav Deviatkov on 07.10.2020.
@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "snap/rhi/backend/common/Utils.hpp"
+#include "snap/rhi/common/small_vector.h"
 
 namespace snap::rhi::backend::metal {
 class ResourceBatcher {
@@ -22,11 +23,9 @@ class ResourceBatcher {
 
         MTLResourceUsage usage;
         MTLRenderStages stages;
-        std::vector<id<MTLResource> __unsafe_unretained> resources;
+        snap::rhi::common::small_vector<id<MTLResource> __unsafe_unretained, INITIAL_RESOURCE_COUNT> resources;
 
-        ResourceBucket(MTLResourceUsage u, MTLRenderStages s) : usage(u), stages(s) {
-            resources.reserve(INITIAL_RESOURCE_COUNT);
-        }
+        ResourceBucket(MTLResourceUsage u, MTLRenderStages s) : usage(u), stages(s) {}
     };
 
     // We rarely have more than 2-4 unique combinations per pass

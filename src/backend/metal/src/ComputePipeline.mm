@@ -106,7 +106,7 @@ void ComputePipeline::sync() const {
                       pipelineState != nil,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::ComputePipelineOp,
-                      "[RenderPipeline] Failed to create compute pipeline");
+                      "[ComputePipeline] Failed to create compute pipeline");
 }
 
 const id<MTLFunction>& ComputePipeline::getComputeFunction() const {
@@ -126,7 +126,7 @@ const std::optional<reflection::ComputePipelineInfo>& ComputePipeline::getReflec
 void ComputePipeline::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    computeFunction.label = [NSString stringWithUTF8String:label.data()];
+    computeFunction.label = [NSString stringWithUTF8String:std::string(label).c_str()];
     // .label is a readonly property of the MTLComputePipelineState object
 #endif
 }

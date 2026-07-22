@@ -1,5 +1,9 @@
 #include "snap/rhi/backend/vulkan/RenderCommandEncoder.h"
+#include "snap/rhi/Exception.h"
+#include "snap/rhi/Limits.h"
 #include "snap/rhi/backend/common/CommandBuffer.h"
+#include "snap/rhi/backend/common/EncoderHelpers.h"
+#include "snap/rhi/backend/common/Logging.hpp"
 #include "snap/rhi/backend/common/Utils.hpp"
 #include "snap/rhi/backend/vulkan/Buffer.h"
 #include "snap/rhi/backend/vulkan/CommandBuffer.h"
@@ -12,58 +16,28 @@
 #include "snap/rhi/backend/vulkan/RenderPipeline.h"
 #include "snap/rhi/backend/vulkan/Texture.h"
 #include "snap/rhi/backend/vulkan/Utils.hpp"
-#include <algorithm>
-#include <ranges>
-
-namespace {
-void prepareAttachmentLayout(snap::rhi::backend::vulkan::ImageLayoutManager& imageLayoutManager,
-                             snap::rhi::backend::vulkan::Texture* texture,
-                             uint32_t mipLevel,
-                             uint32_t baseArrayLayer,
-                             uint32_t layerCount) {
-    const auto& attachmentTextureCreateInfo = texture->getCreateInfo();
-    auto attachmentAspectMask = snap::rhi::backend::vulkan::getImageAspectFlags(attachmentTextureCreateInfo.format);
-    const auto isDepthStencil = snap::rhi::getDepthStencilFormatTraits(attachmentTextureCreateInfo.format) !=
-                                snap::rhi::DepthStencilFormatTraits::None;
-
-    VkPipelineStageFlags targetStageMask =
-        isDepthStencil ? VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT :
-                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    VkAccessFlags targetAccessMask =
-        isDepthStencil ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT :
-                         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    VkImageLayout targetLayout =
-        isDepthStencil ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-    imageLayoutManager.transferLayout(texture,
-                                      {.aspectMask = attachmentAspectMask,
-                                       .baseMipLevel = mipLevel,
-                                       .levelCount = 1,
-                                       .baseArrayLayer = baseArrayLayer,
-                                       .layerCount = layerCount},
-                                      targetStageMask,
-                                      targetAccessMask,
-                                      targetLayout);
-}
-} // unnamed namespace
+#include "snap/rhi/common/Throw.h"
+#include "snap/rhi/common/inplace_vector.h"
+#include <array>
 
 namespace snap::rhi::backend::vulkan {
 RenderCommandEncoder::RenderCommandEncoder(snap::rhi::backend::vulkan::Device* vkDevice,
                                            snap::rhi::backend::vulkan::CommandBuffer* commandBuffer)
     : RenderCommandEncoderBase(vkDevice, commandBuffer),
-      DescriptorSetEncoder(vkDevice, commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS),
-      apiVersion(vkDevice->getPhysicalDeviceProperties().apiVersion) {}
+      apiVersion(vkDevice->getPhysicalDeviceProperties().apiVersion),
+      multiDrawIndirectNativeSupported(vkDevice->getPhysicalDeviceFeatures().multiDrawIndirect == VK_TRUE),
+      drawIndirectCountSupported(vkDevice->getCapabilities().isDrawIndirectCountSupported),
+      cmdDrawIndirectCountFn(vkCmdDrawIndirectCount ? vkCmdDrawIndirectCount : vkCmdDrawIndirectCountKHR),
+      cmdDrawIndexedIndirectCountFn(vkCmdDrawIndexedIndirectCount ? vkCmdDrawIndexedIndirectCount :
+                                                                    vkCmdDrawIndexedIndirectCountKHR) {}
 
 RenderCommandEncoder::~RenderCommandEncoder() {}
 
 void RenderCommandEncoder::beginEncoding(const RenderPassBeginInfo& renderPassBeginInfo) {
     RenderCommandEncoderBase::onBeginEncoding();
-    reset();
+    timestampWrites = renderPassBeginInfo.timestampWrites;
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
-
-    vkCmdBuffer->beginRenderPass();
-    auto& imageLayoutManager = vkCmdBuffer->getImageLayoutManager();
 
     SNAP_RHI_VALIDATE(validationLayer,
                       renderPassBeginInfo.framebuffer != nullptr,
@@ -76,86 +50,106 @@ void RenderCommandEncoder::beginEncoding(const RenderPassBeginInfo& renderPassBe
                       snap::rhi::ValidationTag::RenderCommandEncoderOp,
                       "[Vulkan::RenderCommandEncoder] RenderPass must be specified for RenderPassBeginInfo");
 
+    auto* vkFramebuffer = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Framebuffer>(
+        renderPassBeginInfo.framebuffer);
+    auto* vkRenderPass =
+        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::RenderPass>(renderPassBeginInfo.renderPass);
     const auto& framebufferCreateInfo = renderPassBeginInfo.framebuffer->getCreateInfo();
-    const auto& renderPassCreateInfo = renderPassBeginInfo.renderPass->getCreateInfo();
 
-    const uint32_t layerCount = framebufferCreateInfo.layers;
-    {
-        const auto& attachments = framebufferCreateInfo.attachments;
-        for (size_t i = 0; i < attachments.size(); ++i) {
-            const auto& attachment = attachments[i];
-            const auto& attachmentDescription = renderPassCreateInfo.attachments[i];
-            if (attachment) {
-                resourceResidencySet.track(attachment);
+    for (auto* trackable : vkFramebuffer->getAttachmentTrackables()) {
+        resourceResidencySet.track(trackable);
+    }
+    resourceResidencySet.track(renderPassBeginInfo.framebuffer);
+    resourceResidencySet.track(renderPassBeginInfo.renderPass);
+    resourceResidencySet.track(framebufferCreateInfo.renderPass);
 
-                auto* vkAttachmentTexture =
-                    snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Texture>(attachment);
-                const auto& attachmentCreteInfo = vkAttachmentTexture->getCreateInfo();
+    snap::rhi::common::inplace_vector<VkImageView, snap::rhi::MaxAttachments> imagelessViews;
+    VkRenderPassAttachmentBeginInfo attachmentBeginInfo{
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO,
+        .pNext = nullptr,
+        .attachmentCount = 0,
+        .pAttachments = nullptr,
+    };
+    const bool isImageless = framebufferCreateInfo.imageless;
+    if (isImageless) {
+        const auto& renderPassInfo = vkRenderPass->getCreateInfo();
+        SNAP_RHI_VALIDATE(validationLayer,
+                          renderPassBeginInfo.imagelessAttachments.size() == renderPassInfo.attachments.size(),
+                          snap::rhi::ReportLevel::CriticalError,
+                          snap::rhi::ValidationTag::RenderCommandEncoderOp,
+                          "[Vulkan::RenderCommandEncoder] imagelessAttachments count must match render pass "
+                          "attachmentCount");
+        const uint32_t fbLayerCount = framebufferCreateInfo.layers > 1 ? framebufferCreateInfo.layers : 1;
+        for (size_t idx = 0; idx < renderPassBeginInfo.imagelessAttachments.size(); ++idx) {
+            auto* texture = renderPassBeginInfo.imagelessAttachments[idx];
+            auto* vkTexture = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Texture>(texture);
+            const auto& textureInfo = vkTexture->getCreateInfo();
+            const auto& textureViewInfo = vkTexture->getViewCreateInfo();
+            const auto& attachmentDesc = renderPassInfo.attachments[idx];
+            const snap::rhi::TextureSubresourceRange range{
+                .baseMipLevel = textureViewInfo.viewInfo.range.baseMipLevel + attachmentDesc.mipLevel,
+                .levelCount = 1,
+                .baseArrayLayer = textureViewInfo.viewInfo.range.baseArrayLayer + attachmentDesc.layer,
+                .layerCount = fbLayerCount,
+            };
 
-                const uint32_t mipLevel = attachmentDescription.mipLevel;
+            SNAP_RHI_VALIDATE(validationLayer,
+                              range.baseMipLevel < textureInfo.mipLevels,
+                              snap::rhi::ReportLevel::CriticalError,
+                              snap::rhi::ValidationTag::RenderCommandEncoderOp,
+                              "[Vulkan::RenderCommandEncoder] imageless attachment mipLevel out of range for texture");
 
-                /**
-                 * In Vulkan 2D array and Cube textures are represented as multiple layers,
-                 * while 3D textures use only one layer and depth is represented using depth slices.
-                 * Thus, when preparing the attachment layout, we need to consider this difference.
-                 */
-                const uint32_t baseArrayLayer = attachmentCreteInfo.textureType == snap::rhi::TextureType::Texture3D ?
-                                                    0 :
-                                                    attachmentDescription.layer;
+            const uint32_t arraySize =
+                textureInfo.textureType == snap::rhi::TextureType::Texture3D ?
+                    textureInfo.size.depth :
+                    snap::rhi::backend::vulkan::getArraySize(textureInfo.textureType, textureInfo.size);
+            SNAP_RHI_VALIDATE(validationLayer,
+                              range.baseArrayLayer < arraySize,
+                              snap::rhi::ReportLevel::CriticalError,
+                              snap::rhi::ValidationTag::RenderCommandEncoderOp,
+                              "[Vulkan::RenderCommandEncoder] imageless attachment layer out of range for texture");
 
-                prepareAttachmentLayout(imageLayoutManager, vkAttachmentTexture, mipLevel, baseArrayLayer, layerCount);
-            }
+            imagelessViews.push_back(resolveImageView(vkTexture, range));
+            resourceResidencySet.track(texture);
         }
-
-        resourceResidencySet.track(renderPassBeginInfo.framebuffer);
-        resourceResidencySet.track(renderPassBeginInfo.renderPass);
-        resourceResidencySet.track(framebufferCreateInfo.renderPass);
+        attachmentBeginInfo.attachmentCount = static_cast<uint32_t>(imagelessViews.size());
+        attachmentBeginInfo.pAttachments = imagelessViews.data();
     }
 
-    VkFramebuffer vkFramebuffer =
-        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Framebuffer>(renderPassBeginInfo.framebuffer)
-            ->getFramebuffer();
-    VkRenderPass vkRenderPass =
-        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::RenderPass>(renderPassBeginInfo.renderPass)
-            ->getRenderPass();
-    std::vector<VkClearValue> clearValues;
-    clearValues.reserve(renderPassBeginInfo.clearValues.size());
-    std::ranges::copy(renderPassBeginInfo.clearValues | std::views::transform([](const auto& clearValue) {
-                          VkClearValue vkClearValue{};
-                          vkClearValue.color.uint32[0] = clearValue.color.uint32[0];
-                          vkClearValue.color.uint32[1] = clearValue.color.uint32[1];
-                          vkClearValue.color.uint32[2] = clearValue.color.uint32[2];
-                          vkClearValue.color.uint32[3] = clearValue.color.uint32[3];
-                          return vkClearValue;
-                      }),
-                      std::back_inserter(clearValues));
+    assert(renderPassBeginInfo.clearValues.size() <= snap::rhi::MaxAttachments);
+    std::array<VkClearValue, snap::rhi::MaxAttachments> clearValues{};
+    for (size_t i = 0; i < renderPassBeginInfo.clearValues.size(); ++i) {
+        const auto& clearValue = renderPassBeginInfo.clearValues[i];
+        clearValues[i].color.uint32[0] = clearValue.color.uint32[0];
+        clearValues[i].color.uint32[1] = clearValue.color.uint32[1];
+        clearValues[i].color.uint32[2] = clearValue.color.uint32[2];
+        clearValues[i].color.uint32[3] = clearValue.color.uint32[3];
+    }
 
     VkRenderPassBeginInfo vkRenderPassBeginInfo{
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .pNext = nullptr,
-        .renderPass = vkRenderPass,
-        .framebuffer = vkFramebuffer,
+        .pNext = isImageless ? &attachmentBeginInfo : nullptr,
+        .renderPass = vkRenderPass->getRenderPass(),
+        .framebuffer = vkFramebuffer->getFramebuffer(),
         .renderArea =
             {
                 .offset = {0, 0},
                 .extent = {framebufferCreateInfo.width, framebufferCreateInfo.height},
             },
-        .clearValueCount = static_cast<uint32_t>(clearValues.size()),
+        .clearValueCount = static_cast<uint32_t>(renderPassBeginInfo.clearValues.size()),
         .pClearValues = clearValues.data(),
     };
-    vkCmdBeginRenderPass(vkCmdBuffer->getActiveCommandBuffer(), &vkRenderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+    writePassBoundaryTimestamp(vkCmdBuffer, timestampWrites, /*isStart=*/true);
+    vkCmdBeginRenderPass(vkCmdBuffer->getCommandBuffer(), &vkRenderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
     isDynamicRenderingUsed = false;
 }
 
 void RenderCommandEncoder::beginEncoding(const RenderingInfo& renderingInfo) {
     RenderCommandEncoderBase::onBeginEncoding();
-    reset();
+    timestampWrites = renderingInfo.timestampWrites;
 
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
-
-    vkCmdBuffer->beginRenderPass();
-    auto& imageLayoutManager = vkCmdBuffer->getImageLayoutManager();
 
     uint32_t renderAreaWidth = 0;
     uint32_t renderAreaHeight = 0;
@@ -168,8 +162,14 @@ void RenderCommandEncoder::beginEncoding(const RenderingInfo& renderingInfo) {
         resourceResidencySet.track(vkTexture);
 
         VkImageView vkImageView = VK_NULL_HANDLE;
-        if (renderingInfo.layers > 1) {
-            // TODO: Support multiview with array layers
+        if (renderingInfo.layers > 1 && renderingInfo.viewMask != 0) {
+            const snap::rhi::TextureSubresourceRange range{
+                .baseMipLevel = textureViewInfo.viewInfo.range.baseMipLevel + attachment.attachment.mipLevel,
+                .levelCount = 1,
+                .baseArrayLayer = textureViewInfo.viewInfo.range.baseArrayLayer,
+                .layerCount = renderingInfo.layers,
+            };
+            vkImageView = resolveImageView(vkTexture, range);
         } else {
             const snap::rhi::TextureSubresourceRange range{
                 .baseMipLevel = textureViewInfo.viewInfo.range.baseMipLevel + attachment.attachment.mipLevel,
@@ -179,35 +179,38 @@ void RenderCommandEncoder::beginEncoding(const RenderingInfo& renderingInfo) {
             };
             vkImageView = resolveImageView(vkTexture, range);
         }
-        auto vkImageLayout =
-            snap::rhi::getDepthStencilFormatTraits(textureInfo.format) != snap::rhi::DepthStencilFormatTraits::None ?
-                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL :
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-        /**
-         * In Vulkan 2D array and Cube textures are represented as multiple layers,
-         * while 3D textures use only one layer and depth is represented using depth slices.
-         * Thus, when preparing the attachment layout, we need to consider this difference.
-         */
-        const uint32_t baseArrayLayer =
-            textureInfo.textureType == snap::rhi::TextureType::Texture3D ? 0 : attachment.attachment.layer;
-        prepareAttachmentLayout(
-            imageLayoutManager, vkTexture, attachment.attachment.mipLevel, baseArrayLayer, renderingInfo.layers);
+        const VkImageLayout vkImageLayout = toVkImageLayout(attachment.layout);
 
         auto* vkResolveTexture = attachment.resolveAttachment.texture ?
                                      snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Texture>(
                                          attachment.resolveAttachment.texture) :
                                      nullptr;
         VkImageView vkResolveImageView = VK_NULL_HANDLE;
-        auto vkResolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkImageLayout vkResolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkResolveTexture) {
-            const auto& resolveTextureInfo = vkResolveTexture->getCreateInfo();
+            const auto& resolveTextureViewInfo = vkResolveTexture->getViewCreateInfo();
             resourceResidencySet.track(vkResolveTexture);
-            vkResolveImageView = vkResolveTexture->getTexture();
-            vkResolveImageLayout = snap::rhi::getDepthStencilFormatTraits(resolveTextureInfo.format) !=
-                                           snap::rhi::DepthStencilFormatTraits::None ?
-                                       VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL :
-                                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            if (renderingInfo.layers > 1 && renderingInfo.viewMask != 0) {
+                const snap::rhi::TextureSubresourceRange range{
+                    .baseMipLevel =
+                        resolveTextureViewInfo.viewInfo.range.baseMipLevel + attachment.resolveAttachment.mipLevel,
+                    .levelCount = 1,
+                    .baseArrayLayer = resolveTextureViewInfo.viewInfo.range.baseArrayLayer,
+                    .layerCount = renderingInfo.layers,
+                };
+                vkResolveImageView = resolveImageView(vkResolveTexture, range);
+            } else {
+                const snap::rhi::TextureSubresourceRange range{
+                    .baseMipLevel =
+                        resolveTextureViewInfo.viewInfo.range.baseMipLevel + attachment.resolveAttachment.mipLevel,
+                    .levelCount = 1,
+                    .baseArrayLayer =
+                        resolveTextureViewInfo.viewInfo.range.baseArrayLayer + attachment.resolveAttachment.layer,
+                    .layerCount = 1,
+                };
+                vkResolveImageView = resolveImageView(vkResolveTexture, range);
+            }
+            vkResolveImageLayout = toVkImageLayout(attachment.resolveLayout);
         }
 
         renderAreaWidth = std::max(renderAreaWidth, textureInfo.size.width);
@@ -239,12 +242,13 @@ void RenderCommandEncoder::beginEncoding(const RenderingInfo& renderingInfo) {
         };
     };
 
-    std::vector<VkRenderingAttachmentInfo> renderingAttachments;
-    renderingAttachments.reserve(renderingInfo.colorAttachments.size() +
-                                 (renderingInfo.depthAttachment.attachment.texture ? 1 : 0) +
-                                 (renderingInfo.stencilAttachment.attachment.texture ? 1 : 0));
-    std::ranges::copy(renderingInfo.colorAttachments | std::views::transform(attachmentProcessFunc),
-                      std::back_inserter(renderingAttachments));
+    // Color attachments live at indices [0, colorAttachmentsCount), then optional depth, then optional stencil.
+    constexpr size_t kMaxRenderingAttachments = snap::rhi::MaxColorAttachments + 2;
+    assert(renderingInfo.colorAttachments.size() <= snap::rhi::MaxColorAttachments);
+    snap::rhi::common::inplace_vector<VkRenderingAttachmentInfo, kMaxRenderingAttachments> renderingAttachments;
+    for (const auto& info : renderingInfo.colorAttachments) {
+        renderingAttachments.push_back(attachmentProcessFunc(info));
+    }
 
     VkRenderingAttachmentInfo* depthAttachment = nullptr;
     if (renderingInfo.depthAttachment.attachment.texture) {
@@ -258,6 +262,10 @@ void RenderCommandEncoder::beginEncoding(const RenderingInfo& renderingInfo) {
         stencilAttachment = &renderingAttachments.back();
     }
 
+    // Vulkan spec: when viewMask != 0 (multiview), layerCount must be 1.
+    // The viewMask bitmask determines which array layers are rendered to.
+    const uint32_t vkLayerCount = (renderingInfo.viewMask != 0) ? 1 : renderingInfo.layers;
+
     VkRenderingInfo vkRenderingInfo{
         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
         .pNext = nullptr,
@@ -270,7 +278,7 @@ void RenderCommandEncoder::beginEncoding(const RenderingInfo& renderingInfo) {
                 .offset = {0, 0},
                 .extent = {renderAreaWidth, renderAreaHeight},
             },
-        .layerCount = renderingInfo.layers,
+        .layerCount = vkLayerCount,
         .viewMask = renderingInfo.viewMask,
         .colorAttachmentCount = static_cast<uint32_t>(renderingInfo.colorAttachments.size()),
         .pColorAttachments = renderingAttachments.data(),
@@ -278,15 +286,16 @@ void RenderCommandEncoder::beginEncoding(const RenderingInfo& renderingInfo) {
         .pStencilAttachment = stencilAttachment,
     };
 
+    writePassBoundaryTimestamp(vkCmdBuffer, timestampWrites, /*isStart=*/true);
     auto beginRenderingFunc = apiVersion < VK_API_VERSION_1_3 ? vkCmdBeginRenderingKHR : vkCmdBeginRendering;
-    beginRenderingFunc(vkCmdBuffer->getActiveCommandBuffer(), &vkRenderingInfo);
+    beginRenderingFunc(vkCmdBuffer->getCommandBuffer(), &vkRenderingInfo);
     isDynamicRenderingUsed = true;
 }
 
 void RenderCommandEncoder::setViewport(const snap::rhi::Viewport& viewport) {
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
-    auto vkCommandBuffer = vkCmdBuffer->getActiveCommandBuffer();
+    auto vkCommandBuffer = vkCmdBuffer->getCommandBuffer();
 
     VkViewport nativeViewport{
         .x = static_cast<float>(viewport.x),
@@ -310,51 +319,83 @@ void RenderCommandEncoder::bindRenderPipeline(snap::rhi::RenderPipeline* pipelin
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
 
-    VkCommandBuffer vkCommandBuffer = vkCmdBuffer->getActiveCommandBuffer();
+    VkCommandBuffer vkCommandBuffer = vkCmdBuffer->getCommandBuffer();
     auto* vkPipeline = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::RenderPipeline>(pipeline);
-    assignPipelineLayout(vkPipeline->getPipelineLayout(), vkPipeline->getDescriptorSetCount());
 
     vkCmdBindPipeline(vkCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vkPipeline->getVkPipeline());
     resourceResidencySet.track(vkPipeline);
 }
 
 void RenderCommandEncoder::bindDescriptorSet(uint32_t binding,
+                                             snap::rhi::PipelineLayout* pipelineLayout,
                                              snap::rhi::DescriptorSet* descriptorSet,
                                              std::span<const uint32_t> dynamicOffsets) {
-    assignDescriptorSet(binding, descriptorSet, dynamicOffsets);
+    bindDescriptorSets(binding, pipelineLayout, std::span(&descriptorSet, 1), dynamicOffsets);
+}
+
+void RenderCommandEncoder::bindDescriptorSets(uint32_t firstBinding,
+                                              snap::rhi::PipelineLayout* pipelineLayout,
+                                              std::span<snap::rhi::DescriptorSet* const> descriptorSets,
+                                              std::span<const uint32_t> dynamicOffsets) {
+    if (!snap::rhi::backend::common::validateDescriptorSetBindings(
+            validationLayer, firstBinding, pipelineLayout, descriptorSets, dynamicOffsets)) {
+        return;
+    }
+    auto* vkCmdBuffer =
+        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
+    auto* vkLayout = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::PipelineLayout>(pipelineLayout);
+
+    std::array<VkDescriptorSet, snap::rhi::SupportedLimit::MaxBoundDescriptorSets> vkSets{};
+    assert(descriptorSets.size() <= vkSets.size());
+    assert(firstBinding <= vkSets.size() - descriptorSets.size());
+    for (size_t i = 0; i < descriptorSets.size(); ++i) {
+        auto* vkDescriptorSet =
+            snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::DescriptorSet>(descriptorSets[i]);
+        vkDescriptorSet->prepareForBind(vkCmdBuffer);
+        vkSets[i] = vkDescriptorSet->getVkDescriptorSet();
+    }
+
+    vkCmdBindDescriptorSets(vkCmdBuffer->getCommandBuffer(),
+                            VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vkLayout->getPipelineLayout(),
+                            firstBinding,
+                            static_cast<uint32_t>(descriptorSets.size()),
+                            vkSets.data(),
+                            static_cast<uint32_t>(dynamicOffsets.size()),
+                            dynamicOffsets.empty() ? nullptr : dynamicOffsets.data());
 }
 
 void RenderCommandEncoder::bindVertexBuffers(const uint32_t firstBinding,
-                                             std::span<snap::rhi::Buffer*> buffers,
-                                             std::span<uint32_t> offsets) {
+                                             [[maybe_unused]] snap::rhi::PipelineLayout* pipelineLayout,
+                                             std::span<snap::rhi::Buffer* const> buffers,
+                                             std::span<const uint32_t> offsets) {
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
 
-    std::vector<VkBuffer> vkBuffers;
-    vkBuffers.reserve(buffers.size());
-    std::ranges::copy(buffers | std::views::transform([&](auto* buffer) {
-                          resourceResidencySet.track(buffer);
-                          auto* vkBuffer =
-                              snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Buffer>(buffer);
-                          return vkBuffer->getVkBuffer();
-                      }),
-                      std::back_inserter(vkBuffers));
+    assert(buffers.size() <= snap::rhi::MaxVertexBuffers);
+    assert(firstBinding <= snap::rhi::MaxVertexBuffers - buffers.size());
+    assert(buffers.size() <= offsets.size());
+    std::array<VkBuffer, snap::rhi::MaxVertexBuffers> vkBuffers{};
+    std::array<VkDeviceSize, snap::rhi::MaxVertexBuffers> vkOffsets{};
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        resourceResidencySet.track(buffers[i]);
+        auto* vkBuffer = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Buffer>(buffers[i]);
+        vkBuffers[i] = vkBuffer->getVkBuffer();
+        vkOffsets[i] = static_cast<VkDeviceSize>(offsets[i]);
+    }
 
-    std::vector<VkDeviceSize> vkOffsets;
-    vkOffsets.reserve(buffers.size());
-    std::ranges::copy(offsets | std::views::transform([](auto offset) { return static_cast<VkDeviceSize>(offset); }),
-                      std::back_inserter(vkOffsets));
-
-    vkCmdBindVertexBuffers(vkCmdBuffer->getActiveCommandBuffer(),
+    vkCmdBindVertexBuffers(vkCmdBuffer->getCommandBuffer(),
                            firstBinding,
-                           static_cast<uint32_t>(vkBuffers.size()),
+                           static_cast<uint32_t>(buffers.size()),
                            vkBuffers.data(),
                            vkOffsets.data());
 }
 
-void RenderCommandEncoder::bindVertexBuffer(const uint32_t binding, snap::rhi::Buffer* buffer, uint32_t offset) {
-    resourceResidencySet.track(buffer);
-    bindVertexBuffers(binding, std::span(&buffer, 1), std::span(&offset, 1));
+void RenderCommandEncoder::bindVertexBuffer(const uint32_t binding,
+                                            snap::rhi::PipelineLayout* pipelineLayout,
+                                            snap::rhi::Buffer* buffer,
+                                            uint32_t offset) {
+    bindVertexBuffers(binding, pipelineLayout, std::span(&buffer, 1), std::span(&offset, 1));
 }
 
 void RenderCommandEncoder::bindIndexBuffer(snap::rhi::Buffer* indexBuffer,
@@ -365,28 +406,169 @@ void RenderCommandEncoder::bindIndexBuffer(snap::rhi::Buffer* indexBuffer,
 
     resourceResidencySet.track(indexBuffer);
     vkCmdBindIndexBuffer(
-        vkCmdBuffer->getActiveCommandBuffer(),
+        vkCmdBuffer->getCommandBuffer(),
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Buffer>(indexBuffer)->getVkBuffer(),
         static_cast<VkDeviceSize>(offset),
         snap::rhi::backend::vulkan::toVkIndexType(indexType));
 }
 
-void RenderCommandEncoder::draw(const uint32_t vertexCount, const uint32_t firstVertex, const uint32_t instanceCount) {
+void RenderCommandEncoder::draw(const uint32_t vertexCount,
+                                const uint32_t firstVertex,
+                                const uint32_t instanceCount,
+                                const uint32_t baseInstance) {
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
 
-    bindDescriptorSets();
-    vkCmdDraw(vkCmdBuffer->getActiveCommandBuffer(), vertexCount, instanceCount, firstVertex, 0);
+    vkCmdDraw(vkCmdBuffer->getCommandBuffer(), vertexCount, instanceCount, firstVertex, baseInstance);
 }
 
 void RenderCommandEncoder::drawIndexed(const uint32_t indexCount,
                                        const uint32_t firstIndex,
-                                       const uint32_t instanceCount) {
+                                       const uint32_t instanceCount,
+                                       const uint32_t baseInstance) {
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
 
-    bindDescriptorSets();
-    vkCmdDrawIndexed(vkCmdBuffer->getActiveCommandBuffer(), indexCount, instanceCount, firstIndex, 0, 0);
+    vkCmdDrawIndexed(vkCmdBuffer->getCommandBuffer(), indexCount, instanceCount, firstIndex, 0, baseInstance);
+}
+
+void RenderCommandEncoder::drawIndirect(snap::rhi::Buffer* argsBuffer, uint64_t offset) {
+    assert(argsBuffer);
+    resourceResidencySet.track(argsBuffer);
+    auto* vkCmdBuffer =
+        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
+    auto* vkArgsBuffer = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Buffer>(argsBuffer);
+
+    vkCmdDrawIndirect(
+        vkCmdBuffer->getCommandBuffer(), vkArgsBuffer->getVkBuffer(), offset, 1, sizeof(VkDrawIndirectCommand));
+}
+
+void RenderCommandEncoder::drawIndexedIndirect(snap::rhi::Buffer* argsBuffer, uint64_t offset) {
+    assert(argsBuffer);
+    resourceResidencySet.track(argsBuffer);
+    auto* vkCmdBuffer =
+        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
+    auto* vkArgsBuffer = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Buffer>(argsBuffer);
+
+    vkCmdDrawIndexedIndirect(
+        vkCmdBuffer->getCommandBuffer(), vkArgsBuffer->getVkBuffer(), offset, 1, sizeof(VkDrawIndexedIndirectCommand));
+}
+
+template<bool Indexed>
+static void emitIndirectDraw(
+    VkCommandBuffer cmd, VkBuffer argsBuffer, uint64_t offset, uint32_t drawCount, uint32_t stride) {
+    if constexpr (Indexed) {
+        vkCmdDrawIndexedIndirect(cmd, argsBuffer, offset, drawCount, stride);
+    } else {
+        vkCmdDrawIndirect(cmd, argsBuffer, offset, drawCount, stride);
+    }
+}
+
+template<bool Indexed>
+void RenderCommandEncoder::emitMultiDrawIndirect(VkBuffer argsBuffer,
+                                                 uint64_t offset,
+                                                 uint32_t drawCount,
+                                                 uint32_t stride) {
+    auto* vkCmdBuffer =
+        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
+    const VkCommandBuffer cmd = vkCmdBuffer->getCommandBuffer();
+    if (multiDrawIndirectNativeSupported) {
+        emitIndirectDraw<Indexed>(cmd, argsBuffer, offset, drawCount, stride);
+    } else {
+        for (uint32_t i = 0; i < drawCount; ++i) {
+            emitIndirectDraw<Indexed>(cmd, argsBuffer, offset + static_cast<uint64_t>(i) * stride, 1, stride);
+        }
+    }
+}
+
+void RenderCommandEncoder::multiDrawIndirect(snap::rhi::Buffer* argsBuffer,
+                                             uint64_t offset,
+                                             uint32_t drawCount,
+                                             uint32_t stride) {
+    assert(argsBuffer);
+    resourceResidencySet.track(argsBuffer);
+    auto* vkArgsBuffer = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Buffer>(argsBuffer);
+    emitMultiDrawIndirect</*Indexed=*/false>(vkArgsBuffer->getVkBuffer(), offset, drawCount, stride);
+}
+
+void RenderCommandEncoder::multiDrawIndexedIndirect(snap::rhi::Buffer* argsBuffer,
+                                                    uint64_t offset,
+                                                    uint32_t drawCount,
+                                                    uint32_t stride) {
+    assert(argsBuffer);
+    resourceResidencySet.track(argsBuffer);
+    auto* vkArgsBuffer = snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::Buffer>(argsBuffer);
+    emitMultiDrawIndirect</*Indexed=*/true>(vkArgsBuffer->getVkBuffer(), offset, drawCount, stride);
+}
+
+template<bool Indexed>
+void RenderCommandEncoder::emitMultiDrawIndirectCount(VkBuffer argsBuffer,
+                                                      uint64_t offset,
+                                                      VkBuffer countBuffer,
+                                                      uint64_t countOffset,
+                                                      uint32_t maxDrawCount,
+                                                      uint32_t stride) {
+    using snap::rhi::backend::common::smart_cast;
+    auto* vkCmdBuffer = smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
+    const VkCommandBuffer cmd = vkCmdBuffer->getCommandBuffer();
+
+    if constexpr (Indexed) {
+        cmdDrawIndexedIndirectCountFn(cmd, argsBuffer, offset, countBuffer, countOffset, maxDrawCount, stride);
+    } else {
+        cmdDrawIndirectCountFn(cmd, argsBuffer, offset, countBuffer, countOffset, maxDrawCount, stride);
+    }
+}
+
+template<bool Indexed>
+void RenderCommandEncoder::multiDrawIndirectCountImpl(snap::rhi::Buffer* argsBuffer,
+                                                      uint64_t offset,
+                                                      snap::rhi::Buffer* countBuffer,
+                                                      uint64_t countOffset,
+                                                      uint32_t maxDrawCount,
+                                                      uint32_t stride) {
+    using snap::rhi::backend::common::smart_cast;
+    assert(argsBuffer);
+    assert(countBuffer);
+
+    if (!drawIndirectCountSupported) {
+        snap::rhi::common::throwException<snap::rhi::UnsupportedOperationException>(
+            "[Vulkan::RenderCommandEncoder] multiDraw[Indexed]IndirectCount called on a device that does not support "
+            "GPU-sourced draw counts. Query Capabilities::isDrawIndirectCountSupported before calling.");
+    }
+
+    constexpr uint64_t recordSize = Indexed ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
+    const bool argsValid = countOffset % 4 == 0 && offset % snap::rhi::IndirectArgsOffsetAlignment == 0 &&
+                           stride % snap::rhi::IndirectArgsOffsetAlignment == 0 && stride >= recordSize;
+    if (!argsValid) {
+        snap::rhi::common::throwException<snap::rhi::InvalidArgumentException>(
+            "[Vulkan::RenderCommandEncoder] multiDraw[Indexed]IndirectCount invalid arguments: countOffset must be a "
+            "multiple of 4; offset and stride must be multiples of IndirectArgsOffsetAlignment; and stride must be "
+            ">= the indirect record size.");
+    }
+
+    resourceResidencySet.track(argsBuffer);
+    resourceResidencySet.track(countBuffer);
+    auto vkArgs = smart_cast<snap::rhi::backend::vulkan::Buffer>(argsBuffer)->getVkBuffer();
+    auto vkCount = smart_cast<snap::rhi::backend::vulkan::Buffer>(countBuffer)->getVkBuffer();
+    emitMultiDrawIndirectCount<Indexed>(vkArgs, offset, vkCount, countOffset, maxDrawCount, stride);
+}
+
+void RenderCommandEncoder::multiDrawIndirectCount(snap::rhi::Buffer* argsBuffer,
+                                                  uint64_t offset,
+                                                  snap::rhi::Buffer* countBuffer,
+                                                  uint64_t countOffset,
+                                                  uint32_t maxDrawCount,
+                                                  uint32_t stride) {
+    multiDrawIndirectCountImpl</*Indexed=*/false>(argsBuffer, offset, countBuffer, countOffset, maxDrawCount, stride);
+}
+
+void RenderCommandEncoder::multiDrawIndexedIndirectCount(snap::rhi::Buffer* argsBuffer,
+                                                         uint64_t offset,
+                                                         snap::rhi::Buffer* countBuffer,
+                                                         uint64_t countOffset,
+                                                         uint32_t maxDrawCount,
+                                                         uint32_t stride) {
+    multiDrawIndirectCountImpl</*Indexed=*/true>(argsBuffer, offset, countBuffer, countOffset, maxDrawCount, stride);
 }
 
 void RenderCommandEncoder::setDepthBias(float depthBiasConstantFactor,
@@ -394,15 +576,14 @@ void RenderCommandEncoder::setDepthBias(float depthBiasConstantFactor,
                                         float depthBiasClamp) {
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
-    vkCmdSetDepthBias(
-        vkCmdBuffer->getActiveCommandBuffer(), depthBiasConstantFactor, depthBiasClamp, depthBiasSlopeFactor);
+    vkCmdSetDepthBias(vkCmdBuffer->getCommandBuffer(), depthBiasConstantFactor, depthBiasClamp, depthBiasSlopeFactor);
 }
 
 void RenderCommandEncoder::setStencilReference(const StencilFace face, const uint32_t reference) {
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
     vkCmdSetStencilReference(
-        vkCmdBuffer->getActiveCommandBuffer(), snap::rhi::backend::vulkan::toVkStencilFaceFlags(face), reference);
+        vkCmdBuffer->getCommandBuffer(), snap::rhi::backend::vulkan::toVkStencilFaceFlags(face), reference);
 }
 
 void RenderCommandEncoder::setBlendConstants(const float r, const float g, const float b, const float a) {
@@ -410,30 +591,25 @@ void RenderCommandEncoder::setBlendConstants(const float r, const float g, const
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
 
     std::array blendConstants{r, g, b, a};
-    vkCmdSetBlendConstants(vkCmdBuffer->getActiveCommandBuffer(), blendConstants.data());
+    vkCmdSetBlendConstants(vkCmdBuffer->getCommandBuffer(), blendConstants.data());
 }
 
 void RenderCommandEncoder::invokeCustomCallback(std::function<void()>* callback) {
     (*callback)();
 }
 
-void RenderCommandEncoder::reset() {
-    DescriptorSetEncoder::reset();
-}
-
 void RenderCommandEncoder::endEncoding() {
     auto* vkCmdBuffer =
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::CommandBuffer>(commandBuffer);
 
-    auto vkCommandBuffer = vkCmdBuffer->getActiveCommandBuffer();
+    auto vkCommandBuffer = vkCmdBuffer->getCommandBuffer();
     if (isDynamicRenderingUsed) {
         auto endRenderingFunc = apiVersion < VK_API_VERSION_1_3 ? vkCmdEndRenderingKHR : vkCmdEndRendering;
         endRenderingFunc(vkCommandBuffer);
     } else {
         vkCmdEndRenderPass(vkCommandBuffer);
     }
+    writePassBoundaryTimestamp(vkCmdBuffer, timestampWrites, /*isStart=*/false);
     RenderCommandEncoderBase::onEndEncoding();
-    reset();
-    vkCmdBuffer->endRenderPass();
 }
 } // namespace snap::rhi::backend::vulkan

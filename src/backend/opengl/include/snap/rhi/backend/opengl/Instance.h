@@ -140,6 +140,7 @@ struct Instance {
                                 GLint* params) = nullptr;
 
     void (*memoryBarrierByRegion)(GLbitfield barriers) = nullptr;
+    void (*memoryBarrier)(GLbitfield barriers) = nullptr;
 
     void (*discardFramebuffer)(snap::rhi::backend::opengl::FramebufferTarget target,
                                GLsizei numAttachments,
@@ -183,6 +184,8 @@ struct Instance {
     void (*drawArraysInstanced)(GLenum mode, GLint first, GLsizei count, GLsizei primcount) = nullptr;
     void (*drawElementsInstanced)(GLenum mode, GLsizei count, GLenum type, const void* indices, GLsizei instancecount) =
         nullptr;
+    void (*drawArraysIndirect)(GLenum mode, const void* indirect) = nullptr;
+    void (*drawElementsIndirect)(GLenum mode, GLenum type, const void* indirect) = nullptr;
     void (*vertexAttribDivisor)(GLuint index, GLuint divisor) = nullptr;
 
     void (*vertexAttribI4iv)(GLuint index, const GLint* v) = nullptr;

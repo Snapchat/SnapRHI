@@ -31,10 +31,10 @@ private:
 
     void checkDisjoint();
     bool getAnyDisjoint(uint32_t firstQuery, uint32_t queryCount);
-    bool getAnyInternalError(uint32_t firstQuery, uint32_t queryCount);
+    bool getAnyUnwrittenError(uint32_t firstQuery, uint32_t queryCount);
 
-    static constexpr GLuint Invalid = std::numeric_limits<uint32_t>::max();
     std::vector<GLuint> queryPool;
     std::vector<bool> queryDisjoint;
+    std::vector<bool> queryWritten;
 };
 } // namespace snap::rhi::backend::opengl

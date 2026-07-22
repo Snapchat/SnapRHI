@@ -8,6 +8,7 @@
 #include "snap/rhi/BufferCreateInfo.h"
 #include "snap/rhi/Capabilities.h"
 #include "snap/rhi/CommandBufferCreateInfo.h"
+#include "snap/rhi/CommandPoolCreateInfo.h"
 #include "snap/rhi/ComputePipelineCreateInfo.h"
 #include "snap/rhi/DebugMessengerCreateInfo.h"
 #include "snap/rhi/DescriptorPoolCreateInfo.h"
@@ -37,6 +38,7 @@ namespace snap::rhi {
 class DeviceContext;
 class CommandQueue;
 class CommandBuffer;
+class CommandPool;
 class Texture;
 class Buffer;
 class Framebuffer;
@@ -76,9 +78,10 @@ class PlatformSyncHandle;
  * ## Error model
  * SnapRHI uses validation reporting extensively. In addition:
  * - Some methods may return `nullptr` on failure (notably descriptor set allocation and some pipeline creation modes).
- * - Some methods may throw on unsupported functionality on a given backend (for example, OpenGL `createTextureView`).
+ * - Some methods may throw when the requested functionality is unsupported by the active backend (for example,
+ *   `createTextureView` where `Capabilities::isTextureViewSupported` is false).
  *
- * Always consult the per-method documentation for backend-specific behavior.
+ * Always consult the per-method documentation.
  */
 class Device : public std::enable_shared_from_this<Device> {
 public:
@@ -93,11 +96,12 @@ public:
      * @brief Destroys the device.
      *
      * @warning All resources created from this device must be destroyed before destroying the device.
-     * Backends validate this invariant and may report a critical error if resources are still alive.
+     * Backends report a validation error if resources are still alive.
      *
      * @note Destruction should be externally synchronized with any ongoing GPU work.
+     * @note This function does not throw.
      */
-    virtual ~Device() noexcept(false);
+    virtual ~Device() noexcept;
 
     /**
      * @brief Returns a command queue for the given queue family and index.
@@ -108,16 +112,15 @@ public:
      * @return A pointer to a device-owned queue instance.
      *
      * @thread_safety This function is thread-safe. The returned `snap::rhi::CommandQueue` is thread-unsafe; callers
-     * must synchronize queue submission and `waitIdle()` calls (see Vulkan "Host Synchronization" rules).
-     *
-     * @note Invalid indices are reported via validation.
+     * must externally synchronize queue submission and `waitIdle()` calls.
      */
     virtual snap::rhi::CommandQueue* getCommandQueue(const uint32_t queueFamilyIndex, const uint32_t queueIndex) = 0;
 
     /**
-     * @brief Returns the device main context (primarily relevant for OpenGL backends).
+     * @brief Returns the device main context.
      *
-     * @return A raw pointer to a device-owned context.
+     * @return A raw pointer to a device-owned context. Backends without a native context concept may return a
+     * trivial context (see `snap::rhi::DeviceContext`).
      *
      * @thread_safety Not thread-safe.
      */
@@ -126,7 +129,8 @@ public:
     /**
      * @brief Creates a new device context.
      *
-     * This is typically used by OpenGL backends to create additional shared contexts for worker threads.
+     * Use this to create additional contexts for worker threads that must make a context current before issuing
+     * work.
      *
      * @param dcCreateInfo Context creation info.
      * @return A shared pointer to the created context.
@@ -166,14 +170,31 @@ public:
     /**
      * @brief Creates a command buffer.
      *
-     * Command buffers are used to record GPU commands for later submission.
+     * Command buffers are used to record GPU commands for later submission. They are always allocated from a
+     * `snap::rhi::CommandPool` (`info.commandPool` must not be `nullptr`); the recording resources return to the
+     * pool when the command buffer is released.
      *
      * @param info Command buffer creation info.
-     * @return A shared pointer to the created command buffer.
+     * @return A shared pointer to the created command buffer, or `nullptr` when the pool is exhausted (see
+     * `CommandPoolCreateInfo::maxCommandBuffers`) or `info` is invalid.
      *
-     * @thread_safety Recording into a command buffer is not thread-safe. Use a separate command buffer per thread.
+     * @thread_safety Allocation and subsequent use of the command buffer must follow the owning pool's thread-safety
+     * contract.
      */
     virtual std::shared_ptr<CommandBuffer> createCommandBuffer(const CommandBufferCreateInfo& info) = 0;
+
+    /**
+     * @brief Creates a command pool.
+     *
+     * A command pool bounds and recycles recording state for a set of command buffers; see
+     * `snap::rhi::CommandPool`.
+     *
+     * @param info Command pool creation info.
+     * @return A shared pointer to the created command pool, or `nullptr` if `info` is invalid.
+     *
+     * @thread_safety Creating the pool is thread-safe. Subsequent use follows `snap::rhi::CommandPool`.
+     */
+    virtual std::shared_ptr<CommandPool> createCommandPool(const CommandPoolCreateInfo& info) = 0;
 
     /**
      * @brief Creates an immutable sampler object.
@@ -232,8 +253,8 @@ public:
      * operations and CPU-side access. The application must also synchronize GPU access across different command
      * buffers/queues.
      *
-     * @note Backends may validate certain usage constraints (for example, OpenGL validates SSBO support and UBO size
-     * alignment).
+     * @note Usage constraints (for example, storage-buffer support and uniform-buffer size/alignment limits) are
+     * checked and reported via validation.
      */
     virtual std::shared_ptr<Buffer> createBuffer(const BufferCreateInfo& info) = 0;
 
@@ -265,7 +286,8 @@ public:
      * @param info Texture view creation info.
      * @return A shared pointer to the created view.
      *
-     * @warning Backend support differs. On OpenGL this operation is not supported and the implementation may throw.
+     * @warning Not supported by every backend; gate usage on `Capabilities::isTextureViewSupported`. Backends
+     * without support may throw.
      */
     virtual std::shared_ptr<Texture> createTextureView(const TextureViewCreateInfo& info) = 0;
 
@@ -308,6 +330,9 @@ public:
      * @param info Shader module creation info.
      * @return A shared pointer to the created shader module.
      *
+     * @warning `info.shaderLibrary` must stay alive for as long as the returned shader module may be used to create
+     * a `RenderPipeline` or `ComputePipeline` — not merely for the duration of this call.
+     *
      * @thread_safety Shader modules are immutable after creation and safe to share across threads.
      */
     virtual std::shared_ptr<ShaderModule> createShaderModule(const ShaderModuleCreateInfo& info) = 0;
@@ -335,8 +360,8 @@ public:
      * @param info Descriptor set allocation info.
      * @return The allocated descriptor set, or `nullptr` if allocation failed.
      *
-     * @note Some backends return `nullptr` when native allocation fails (for example, Vulkan `VkDescriptorSet ==
-     * VK_NULL_HANDLE` or Metal argument-buffer allocation failure).
+     * @note Returns `nullptr` if the backend fails to allocate the descriptor set. Always check the result before
+     * use.
      */
     virtual std::shared_ptr<DescriptorSet> createDescriptorSet(const DescriptorSetCreateInfo& info) = 0;
 
@@ -349,7 +374,7 @@ public:
      * @return A shared pointer to the created pipeline layout.
      *
      * @warning All descriptor-set indices referenced by shader modules must be present in the layout.
-     * If a shader uses `set = N`, then `pSetLayouts[N]` must exist.
+     * If a shader uses set `N`, then `setLayouts[N]` must exist.
      */
     virtual std::shared_ptr<snap::rhi::PipelineLayout> createPipelineLayout(
         const snap::rhi::PipelineLayoutCreateInfo& info) = 0;
@@ -370,8 +395,11 @@ public:
      * @param info Render pipeline creation info.
      * @return The created pipeline, or `nullptr` if creation failed.
      *
-     * @note Backend behavior differs. On Metal, when `PipelineCreateFlags::NullOnPipelineCacheMiss` is set and a
-     * pipeline binary archive miss occurs, this function returns `nullptr`.
+     * @warning Every `info.stages` shader module — and the `ShaderLibrary` each was created from — must be alive
+     * for the duration of this call. Neither is retained by the created pipeline.
+     *
+     * @note When `PipelineCreateFlags::NullOnPipelineCacheMiss` is set and the pipeline is absent from the supplied
+     * pipeline cache, backends able to detect the miss return `nullptr` instead of compiling the pipeline.
      */
     virtual std::shared_ptr<RenderPipeline> createRenderPipeline(const RenderPipelineCreateInfo& info) = 0;
 
@@ -381,8 +409,11 @@ public:
      * @param info Compute pipeline creation info.
      * @return The created pipeline, or `nullptr` if creation failed.
      *
-     * @note Backend behavior differs. On Metal, when `PipelineCreateFlags::NullOnPipelineCacheMiss` is set and a
-     * pipeline binary archive miss occurs, this function returns `nullptr`.
+     * @warning `info.stage` — and the `ShaderLibrary` it was created from — must be alive for the duration of this
+     * call. Neither is retained by the created pipeline.
+     *
+     * @note When `PipelineCreateFlags::NullOnPipelineCacheMiss` is set and the pipeline is absent from the supplied
+     * pipeline cache, backends able to detect the miss return `nullptr` instead of compiling the pipeline.
      */
     virtual std::shared_ptr<ComputePipeline> createComputePipeline(const ComputePipelineCreateInfo& info) = 0;
 
@@ -456,7 +487,7 @@ public:
      * @param info Format query info (format, type, usage).
      * @return Properties supported by the backend for the given configuration.
      *
-     * @note On Vulkan, this queries the physical device image-format properties and may report errors via validation.
+     * @note Unsupported format/type/usage combinations are reported via validation.
      */
     virtual TextureFormatProperties getTextureFormatProperties(const TextureFormatInfo& info) = 0;
 

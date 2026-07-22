@@ -1,5 +1,5 @@
 //
-//  snap::rhi::FramebufferCreateInfo.h
+//  snap::rhi::RenderPassCreateInfo.h
 //  SnapRHI
 //
 //  Created by Vladyslav Deviatkov on 21.09.2020.
@@ -9,7 +9,7 @@
 #pragma once
 
 #include "snap/rhi/common/HashCombine.h"
-#include <array>
+#include "snap/rhi/common/inplace_vector.h"
 #include <memory>
 #include <vector>
 
@@ -47,45 +47,54 @@ struct AttachmentDescription {
 
     /**
      * Specifies the number of autoresolved samples of the texture.
-     * This field can be used for cases with autoresolved samples:
-     *      https://registry.khronos.org/OpenGL/extensions/EXT/EXT_multisampled_render_to_texture.txt (regular)
-     *      https://registry.khronos.org/OpenGL/extensions/OVR/OVR_multiview_multisampled_render_to_texture.txt (stereo)
-     *      (TODO: extensions for other graphics backends)
      *
-     * What it means:
-     * The actual attachment can be non-multisample texture (samples == 1), but the rendering will be done to the
-     * intermediate multisample texture managed by the GPU driver. Depending on the API, at the end of the render pass
-     * or on the next first usage (e.g., copy, sampling or reading), the GPU resolves the contents of the multisample
-     * texture and writes the results into the attachment.
+     * The actual attachment can be a non-multisample texture (samples == 1), but the rendering will be done to an
+     * intermediate multisample texture managed by the GPU driver. At the end of the render pass, or on the next
+     * first usage (e.g., copy, sampling or reading), the GPU resolves the contents of the multisample texture and
+     * writes the results into the attachment. The point at which the resolve happens is implementation-defined.
      *
      * @see snap::rhi::Capabilities::isMultiviewMSAAImplicitResolveEnabled
      */
     std::optional<AutoresolvedAttachmentDescription> autoresolvedAttachment;
 
     /**
-     *  Vulkan:
-     *      Vulkan used ImageView for attachments, but each element of pAttachments must only specify a single mip level
-     *      https://www.khronos.org/registry/vulkan/specs/1.2-extensions/man/html/VkFramebufferCreateInfo.html
-     *
-     *  OpenGL:
-     *      We always have to specify the mipmap level of texture to attach.
-     *      glFramebufferTexture2D/glFramebufferTextureLayer
-     *
-     *  Metal:
-     *      We always have to specify the mipmap level of texture to attach.
-     *      https://developer.apple.com/documentation/metal/mtlrenderpassattachmentdescriptor?language=objc
+     *  Mip level of the texture that the render pass renders into. An attachment always targets exactly one mip
+     *  level.
      */
     uint32_t mipLevel = 0;
 
     /**
-     *  The layer index of array texture object (usually referred to as "slice" in Metal and D3D docs).
-     *  Vulkan, OpenGL and Metal API's supported multilayer rendering
-     *  https://www.khronos.org/opengl/wiki/Geometry_Shader#Layered_rendering
-     *  https://developer.apple.com/documentation/metal/mtlrenderpassdescriptor/rendering_to_multiple_texture_slices_in_a_draw_command
-     *  Vulkan used VkImageView for describe mipLevel and layer
-     *  (each element of pAttachments must only specify a single mip level).
+     *  Layer index within an array texture that the render pass renders into. Each attachment references a single
+     *  mip level and layer.
      */
     uint32_t layer = 0;
+
+    /**
+     * @brief Layout the attachment is expected to be in when the render pass begins.
+     *
+     * The attachment must already be in this layout when the pass starts; the render pass will not transition it
+     * implicitly. Use @ref snap::rhi::TextureLayout::Undefined to indicate that the previous contents are not needed
+     * (typical when @ref loadOp is @ref snap::rhi::AttachmentLoadOp::Clear or
+     * @ref snap::rhi::AttachmentLoadOp::DontCare).
+     *
+     * @note Backends without an explicit layout concept ignore this field. When left at
+     * @ref snap::rhi::TextureLayout::Undefined, backends with a native layout concept will choose a sensible default
+     * based on the attachment's format.
+     */
+    snap::rhi::TextureLayout initialLayout = snap::rhi::TextureLayout::Undefined;
+
+    /**
+     * @brief Layout the attachment will be in when the render pass ends.
+     *
+     * The render pass transitions the attachment into this layout as part of pass exit. Set this to the layout the next
+     * consumer of the attachment expects (for example @ref snap::rhi::TextureLayout::ShaderReadOnlyOptimal when the
+     * attachment will next be sampled, or @ref snap::rhi::TextureLayout::PresentSrc for swapchain images).
+     *
+     * @note Backends without an explicit layout concept ignore this field. When left at
+     * @ref snap::rhi::TextureLayout::Undefined, backends with a native layout concept will choose a sensible default
+     * based on the attachment's format.
+     */
+    snap::rhi::TextureLayout finalLayout = snap::rhi::TextureLayout::Undefined;
 
     constexpr friend bool operator==(const AttachmentDescription&, const AttachmentDescription&) noexcept = default;
 };
@@ -102,6 +111,17 @@ struct AttachmentReference {
     uint32_t attachment = AttachmentUnused;
 
     /**
+     * @brief Layout the attachment is used in while the referencing subpass is active.
+     *
+     * The attachment must be transitioned into this layout before the subpass runs (typically by the render pass
+     * itself, from @ref AttachmentDescription::initialLayout, or by an earlier subpass dependency).
+     *
+     * When left at @ref snap::rhi::TextureLayout::Undefined, backends with a native layout concept select a default
+     * based on whether the attachment is a color or depth/stencil target.
+     */
+    snap::rhi::TextureLayout layout = snap::rhi::TextureLayout::Undefined;
+
+    /**
      * @brief Three-way comparison.
      */
     constexpr friend auto operator<=>(const AttachmentReference&, const AttachmentReference&) noexcept = default;
@@ -115,63 +135,33 @@ struct AttachmentReference {
  */
 struct SubpassDescription {
     /**
-     *  Attach to the texture property a TextureType::Texture2D multisample texture,
-     *  and a 2D or cube texture to the resolveTexture property.
-     *  When a rendering command executes, it renders to the multisample texture.
-     *  At the end of the render pass,
-     *  the GPU resolves the contents of the multisample texture and writes the results into the resolve texture.
-     *
-     *  Metal: https://developer.apple.com/documentation/metal/mtlrenderpassattachmentdescriptor?language=objc
+     *  Resolve semantics: each resolve attachment pairs with the color attachment at the same index. Rendering
+     *  commands render into the multisample color attachment; at the end of the render pass the GPU resolves its
+     *  contents and writes the result into the corresponding single-sample resolve attachment.
      */
 
-    std::array<AttachmentReference, MaxColorAttachments> colorAttachments;
-    uint32_t colorAttachmentCount = 0;
+    common::inplace_vector<AttachmentReference, MaxColorAttachments> colorAttachments;
 
-    std::array<AttachmentReference, MaxColorAttachments> resolveAttachments;
-    uint32_t resolveAttachmentCount = 0;
+    common::inplace_vector<AttachmentReference, MaxColorAttachments> resolveAttachments;
 
     AttachmentReference depthStencilAttachment;
 
-    // For Vulkan we need to check - VK_KHR_depth_stencil_resolve
+    /// Resolve target for the depth/stencil attachment. Support is device-dependent.
     AttachmentReference resolveDepthStencilAttachment;
 
+    /**
+     * Bitmask of views this subpass renders to for multiview rendering; 0 disables multiview.
+     * The number of enabled views must not exceed snap::rhi::Capabilities::maxMultiviewViewCount.
+     */
     uint32_t viewMask = 0;
+
     /**
      * @brief Equality comparison.
      *
-     * Compares the active portions of the attachment reference arrays (up to the corresponding `*Count` fields), along
-     * with depth/stencil references and `viewMask`.
+     * Compares the active portions of the attachment reference collections along with depth/stencil references and
+     * `viewMask`.
      */
-    constexpr friend bool operator==(const SubpassDescription& l, const SubpassDescription& r) noexcept {
-        if (l.viewMask != r.viewMask) {
-            return false;
-        }
-        if (l.colorAttachmentCount != r.colorAttachmentCount || l.resolveAttachmentCount != r.resolveAttachmentCount) {
-            return false;
-        }
-
-        for (uint32_t i = 0; i < l.colorAttachmentCount; ++i) {
-            if (l.colorAttachments[i] != r.colorAttachments[i]) {
-                return false;
-            }
-        }
-
-        for (uint32_t i = 0; i < l.resolveAttachmentCount; ++i) {
-            if (l.resolveAttachments[i] != r.resolveAttachments[i]) {
-                return false;
-            }
-        }
-
-        if (l.depthStencilAttachment != r.depthStencilAttachment) {
-            return false;
-        }
-
-        if (l.resolveDepthStencilAttachment != r.resolveDepthStencilAttachment) {
-            return false;
-        }
-
-        return true;
-    }
+    constexpr friend bool operator==(const SubpassDescription&, const SubpassDescription&) noexcept = default;
 };
 
 /**
@@ -198,50 +188,21 @@ struct SubpassDependency {
  * This structure is an API-agnostic description of render pass state: a list of attachments, subpasses, and explicit
  * subpass dependencies.
  *
- * The `*Count` fields define the active prefix of each fixed-size array.
+ * @note **Depth-stencil constraint:** A render pass only supports a single combined depth-stencil attachment per
+ * subpass. When both depth and stencil aspects are needed, they must be provided as a **single attachment** with a
+ * combined depth-stencil format (e.g. `PixelFormat::DepthStencil`). Use `AttachmentDescription::stencilLoadOp` /
+ * `stencilStoreOp` to control the stencil aspect independently. Separate depth and stencil textures are only
+ * supported via dynamic rendering (`RenderingInfo`).
  */
 struct RenderPassCreateInfo {
-    std::array<AttachmentDescription, MaxAttachments> attachments;
-    uint32_t attachmentCount = 0;
-
-    std::array<SubpassDescription, MaxSubpasses> subpasses;
-    uint32_t subpassCount = 0;
-
-    std::array<SubpassDependency, MaxDependencies> dependencies;
-    uint32_t dependencyCount = 0;
+    common::inplace_vector<AttachmentDescription, MaxAttachments> attachments;
+    common::inplace_vector<SubpassDescription, MaxSubpasses> subpasses;
+    common::inplace_vector<SubpassDependency, MaxDependencies> dependencies;
 
     /**
      * @brief Equality comparison.
-     *
-     * Compares the active portions of the attachments/subpasses/dependencies arrays (up to their corresponding count
-     * fields).
      */
-    constexpr friend bool operator==(const RenderPassCreateInfo& l, const RenderPassCreateInfo& r) noexcept {
-        if (l.attachmentCount != r.attachmentCount || l.subpassCount != r.subpassCount ||
-            l.dependencyCount != r.dependencyCount) {
-            return false;
-        }
-
-        for (uint32_t i = 0; i < l.attachmentCount; ++i) {
-            if (l.attachments[i] != r.attachments[i]) {
-                return false;
-            }
-        }
-
-        for (uint32_t i = 0; i < l.subpassCount; ++i) {
-            if (l.subpasses[i] != r.subpasses[i]) {
-                return false;
-            }
-        }
-
-        for (uint32_t i = 0; i < l.dependencyCount; ++i) {
-            if (l.dependencies[i] != r.dependencies[i]) {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    constexpr friend bool operator==(const RenderPassCreateInfo&, const RenderPassCreateInfo&) noexcept = default;
 
     /**
      * @brief Returns true if this render pass description is compatible for graphics pipeline reuse with @other.
@@ -250,11 +211,11 @@ struct RenderPassCreateInfo {
      * with another render pass description?"
      *
      * Compatibility rules (as implemented):
-     * - `attachmentCount`, `subpassCount` and `dependencyCount` must match.
-     * - For each subpass: `colorAttachmentCount` and `resolveAttachmentCount` must match.
+     * - Attachment, subpass and dependency counts must match.
+     * - For each subpass: color and resolve attachment counts must match.
      * - Presence of depth/stencil and resolve depth/stencil attachments must match.
      * - For each referenced attachment within each subpass, `format` and `samples` must match.
-     * - For each attachment index `i` in `[0, attachmentCount)`, `format` must match.
+     * - For each attachment, `format` must match.
      * - Dependencies must match.
      *
      * Intentionally ignored:
@@ -265,20 +226,20 @@ struct RenderPassCreateInfo {
      * all referenced attachment indices are valid.
      */
     [[nodiscard]] constexpr bool isPipelineCompatible(const RenderPassCreateInfo& other) const noexcept {
-        if (attachmentCount != other.attachmentCount || subpassCount != other.subpassCount ||
-            dependencyCount != other.dependencyCount) {
+        if (attachments.size() != other.attachments.size() || subpasses.size() != other.subpasses.size() ||
+            dependencies.size() != other.dependencies.size()) {
             return false;
         }
 
-        for (uint32_t subpassIndex = 0; subpassIndex < other.subpassCount; ++subpassIndex) {
+        for (uint32_t subpassIndex = 0; subpassIndex < other.subpasses.size(); ++subpassIndex) {
             const auto& l = subpasses[subpassIndex];
             const auto& r = other.subpasses[subpassIndex];
 
-            if (l.colorAttachmentCount != r.colorAttachmentCount) {
+            if (l.colorAttachments.size() != r.colorAttachments.size()) {
                 return false;
             }
 
-            if (l.resolveAttachmentCount != r.resolveAttachmentCount) {
+            if (l.resolveAttachments.size() != r.resolveAttachments.size()) {
                 return false;
             }
 
@@ -296,7 +257,7 @@ struct RenderPassCreateInfo {
                 return false;
             }
 
-            for (uint32_t colorIndex = 0; colorIndex < l.colorAttachmentCount; ++colorIndex) {
+            for (uint32_t colorIndex = 0; colorIndex < l.colorAttachments.size(); ++colorIndex) {
                 const auto& l_id = l.colorAttachments[colorIndex].attachment;
                 const auto& r_id = r.colorAttachments[colorIndex].attachment;
 
@@ -309,7 +270,7 @@ struct RenderPassCreateInfo {
                 }
             }
 
-            for (uint32_t resolveIndex = 0; resolveIndex < l.resolveAttachmentCount; ++resolveIndex) {
+            for (uint32_t resolveIndex = 0; resolveIndex < l.resolveAttachments.size(); ++resolveIndex) {
                 const auto& l_id = l.resolveAttachments[resolveIndex].attachment;
                 const auto& r_id = r.resolveAttachments[resolveIndex].attachment;
 
@@ -349,13 +310,13 @@ struct RenderPassCreateInfo {
             }
         }
 
-        for (uint32_t attachmentIndex = 0; attachmentIndex < other.attachmentCount; ++attachmentIndex) {
+        for (uint32_t attachmentIndex = 0; attachmentIndex < other.attachments.size(); ++attachmentIndex) {
             if (attachments[attachmentIndex].format != other.attachments[attachmentIndex].format) {
                 return false;
             }
         }
 
-        for (uint32_t dependencyIndex = 0; dependencyIndex < other.dependencyCount; ++dependencyIndex) {
+        for (uint32_t dependencyIndex = 0; dependencyIndex < other.dependencies.size(); ++dependencyIndex) {
             if (dependencies[dependencyIndex] != other.dependencies[dependencyIndex]) {
                 return false;
             }
@@ -371,8 +332,8 @@ struct RenderPassCreateInfo {
      * different render pass description?"
      *
      * Compatibility rules (as implemented):
-     * - `attachmentCount`, `subpassCount` and `dependencyCount` must match.
-     * - For each attachment index `i` in `[0, attachmentCount)`, `format` and `samples` must match.
+     * - Attachment, subpass and dependency counts must match.
+     * - For each attachment, `format` and `samples` must match.
      * - Dependencies must match.
      *
      * @note Framebuffer dimensions (width/height/layers) are not represented here and therefore are not checked.
@@ -380,12 +341,12 @@ struct RenderPassCreateInfo {
      * intended usage.
      */
     [[nodiscard]] constexpr bool isFramebufferCompatible(const RenderPassCreateInfo& other) const noexcept {
-        if (attachmentCount != other.attachmentCount || subpassCount != other.subpassCount ||
-            dependencyCount != other.dependencyCount) {
+        if (attachments.size() != other.attachments.size() || subpasses.size() != other.subpasses.size() ||
+            dependencies.size() != other.dependencies.size()) {
             return false;
         }
 
-        for (uint32_t i = 0; i < other.attachmentCount; ++i) {
+        for (uint32_t i = 0; i < other.attachments.size(); ++i) {
             if (attachments[i].format != other.attachments[i].format) {
                 return false;
             }
@@ -395,7 +356,7 @@ struct RenderPassCreateInfo {
             }
         }
 
-        for (uint32_t i = 0; i < other.dependencyCount; ++i) {
+        for (uint32_t i = 0; i < other.dependencies.size(); ++i) {
             if (dependencies[i] != other.dependencies[i]) {
                 return false;
             }
@@ -406,51 +367,9 @@ struct RenderPassCreateInfo {
 };
 
 /**
- * [Layered rendering shader side] {
- * Metal : {
- *      In vertex shader:
- *          const uint instanceId [[ instance_id ]]; // read from
- *          uint face [[render_target_array_index]]; // write to
- *  }
- *
- *  OpenGL : {
- *      In geometry shader:
- *          User should pass gl_InstanceID from vertex shader
- *          gl_Layer; // write to
- *      or
- *          layout (invocations = x) in; // Geometry shader{gl_InvocationID}
- *          gl_Layer; // write to
- *  }
- *
- *  Vulkan : {
- *      In geometry shader:
- *          User should pass gl_InstanceID from vertex shader
- *          gl_Layer; // write to
- *      or
- *          layout (invocations = x) in; // Geometry shader{gl_InvocationID}
- *          gl_Layer; // write to
- *  }
- * }
- */
-
-/**
- * [Multiview rendering shader side] {
- * Metal : {
- *      In vertex shader:
- *          const uint instanceId [[ instance_id ]]; // read from
- *          uint face [[render_target_array_index]]; // write to
- *  }
- *
- *  OpenGL : {
- *      In vertex shader:
- *          gl_ViewID_OVR;// read from
- *  }
- *
- *  Vulkan : {
- *      In vertex shader:
- *          gl_ViewID_OVR;// read from
- *  }
- * }
+ * Layered and multiview rendering require shader support: for layered rendering the shader selects the destination
+ * layer through the shading language's layer output; for multiview rendering the shader reads the active view index
+ * through the shading language's view-index input.
  */
 } // namespace snap::rhi
 
@@ -465,14 +384,16 @@ struct hash<snap::rhi::AttachmentDescription> {
                                                static_cast<uint32_t>(info.format),
                                                static_cast<uint32_t>(info.samples),
                                                static_cast<uint32_t>(info.mipLevel),
-                                               static_cast<uint32_t>(info.layer));
+                                               static_cast<uint32_t>(info.layer),
+                                               static_cast<uint32_t>(info.initialLayout),
+                                               static_cast<uint32_t>(info.finalLayout));
     }
 };
 
 template<>
 struct hash<snap::rhi::AttachmentReference> {
     size_t operator()(const snap::rhi::AttachmentReference& info) const noexcept {
-        return snap::rhi::common::hash_combine(info.attachment);
+        return snap::rhi::common::hash_combine(info.attachment, static_cast<uint32_t>(info.layout));
     }
 };
 
@@ -480,20 +401,20 @@ template<>
 struct hash<snap::rhi::SubpassDescription> {
     size_t operator()(const snap::rhi::SubpassDescription& info) const noexcept {
         size_t result = 0;
-        for (uint32_t i = 0; i < info.colorAttachmentCount; ++i) {
-            result = snap::rhi::common::hash_combine(
-                result, std::hash<snap::rhi::AttachmentReference>()(info.colorAttachments[i]));
+        for (const auto& attachment : info.colorAttachments) {
+            result = snap::rhi::common::hash_combine(result, std::hash<snap::rhi::AttachmentReference>()(attachment));
         }
 
-        for (uint32_t i = 0; i < info.resolveAttachmentCount; ++i) {
-            result = snap::rhi::common::hash_combine(
-                result, std::hash<snap::rhi::AttachmentReference>()(info.resolveAttachments[i]));
+        for (const auto& attachment : info.resolveAttachments) {
+            result = snap::rhi::common::hash_combine(result, std::hash<snap::rhi::AttachmentReference>()(attachment));
         }
 
         result = snap::rhi::common::hash_combine(
             result, std::hash<snap::rhi::AttachmentReference>()(info.depthStencilAttachment));
         result = snap::rhi::common::hash_combine(
             result, std::hash<snap::rhi::AttachmentReference>()(info.resolveDepthStencilAttachment));
+
+        result = snap::rhi::common::hash_combine(result, info.viewMask);
 
         return result;
     }
@@ -516,19 +437,16 @@ template<>
 struct hash<snap::rhi::RenderPassCreateInfo> {
     size_t operator()(const snap::rhi::RenderPassCreateInfo& info) const noexcept {
         size_t result = 0;
-        for (uint32_t i = 0; i < info.attachmentCount; ++i) {
-            result = snap::rhi::common::hash_combine(
-                result, std::hash<snap::rhi::AttachmentDescription>()(info.attachments[i]));
+        for (const auto& attachment : info.attachments) {
+            result = snap::rhi::common::hash_combine(result, std::hash<snap::rhi::AttachmentDescription>()(attachment));
         }
 
-        for (uint32_t i = 0; i < info.subpassCount; ++i) {
-            result =
-                snap::rhi::common::hash_combine(result, std::hash<snap::rhi::SubpassDescription>()(info.subpasses[i]));
+        for (const auto& subpass : info.subpasses) {
+            result = snap::rhi::common::hash_combine(result, std::hash<snap::rhi::SubpassDescription>()(subpass));
         }
 
-        for (uint32_t i = 0; i < info.dependencyCount; ++i) {
-            result = snap::rhi::common::hash_combine(result,
-                                                     std::hash<snap::rhi::SubpassDependency>()(info.dependencies[i]));
+        for (const auto& dependency : info.dependencies) {
+            result = snap::rhi::common::hash_combine(result, std::hash<snap::rhi::SubpassDependency>()(dependency));
         }
 
         return result;

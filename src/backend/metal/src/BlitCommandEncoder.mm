@@ -17,6 +17,22 @@ void BlitCommandEncoder::beginEncoding() {
     BlitCommandEncoderBase::onBeginEncoding(encoder);
 }
 
+void BlitCommandEncoder::beginEncoding(const snap::rhi::PassTimestampWrites& timestampWrites) {
+    MTLBlitPassDescriptor* descriptor = nil;
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        id<MTLCounterSampleBuffer> sampleBuffer = resolveTimestampSampleBuffer(timestampWrites);
+        if (sampleBuffer != nil) {
+            descriptor = [MTLBlitPassDescriptor blitPassDescriptor];
+            MTLBlitPassSampleBufferAttachmentDescriptor* attachment = descriptor.sampleBufferAttachments[0];
+            attachment.sampleBuffer = sampleBuffer;
+            attachment.startOfEncoderSampleIndex = toCounterSampleIndex(timestampWrites.beginningOfPassWriteIndex);
+            attachment.endOfEncoderSampleIndex = toCounterSampleIndex(timestampWrites.endOfPassWriteIndex);
+        }
+    }
+    const id<MTLBlitCommandEncoder>& encoder = context.beginBlit(descriptor);
+    BlitCommandEncoderBase::onBeginEncoding(encoder);
+}
+
 void BlitCommandEncoder::copyBuffer(snap::rhi::Buffer* srcBuffer,
                                     snap::rhi::Buffer* dstBuffer,
                                     std::span<const BufferCopy> info) {
@@ -39,7 +55,8 @@ void BlitCommandEncoder::copyBuffer(snap::rhi::Buffer* srcBuffer,
 
 void BlitCommandEncoder::copyBufferToTexture(snap::rhi::Buffer* srcBuffer,
                                              snap::rhi::Texture* dstTexture,
-                                             std::span<const BufferTextureCopy> info) {
+                                             std::span<const BufferTextureCopy> info,
+                                             snap::rhi::TextureLayout /*dstLayout*/) {
     Buffer* srcMtlBuffer = snap::rhi::backend::common::smart_cast<Buffer>(srcBuffer);
     Texture* dstMtlTexture = snap::rhi::backend::common::smart_cast<Texture>(dstTexture);
 
@@ -116,7 +133,8 @@ void BlitCommandEncoder::copyBufferToTexture(snap::rhi::Buffer* srcBuffer,
 
 void BlitCommandEncoder::copyTextureToBuffer(snap::rhi::Texture* srcTexture,
                                              snap::rhi::Buffer* dstBuffer,
-                                             std::span<const BufferTextureCopy> info) {
+                                             std::span<const BufferTextureCopy> info,
+                                             snap::rhi::TextureLayout /*srcLayout*/) {
     Texture* srcMtlTexture = snap::rhi::backend::common::smart_cast<Texture>(srcTexture);
     Buffer* dstMtlBuffer = snap::rhi::backend::common::smart_cast<Buffer>(dstBuffer);
 
@@ -193,7 +211,9 @@ void BlitCommandEncoder::copyTextureToBuffer(snap::rhi::Texture* srcTexture,
 
 void BlitCommandEncoder::copyTexture(snap::rhi::Texture* srcTexture,
                                      snap::rhi::Texture* dstTexture,
-                                     std::span<const TextureCopy> info) {
+                                     std::span<const TextureCopy> info,
+                                     snap::rhi::TextureLayout /*srcLayout*/,
+                                     snap::rhi::TextureLayout /*dstLayout*/) {
     Texture* srcMtlTexture = snap::rhi::backend::common::smart_cast<Texture>(srcTexture);
     Texture* dstMtlTexture = snap::rhi::backend::common::smart_cast<Texture>(dstTexture);
 
@@ -247,7 +267,9 @@ void BlitCommandEncoder::copyTexture(snap::rhi::Texture* srcTexture,
     }
 }
 
-void BlitCommandEncoder::generateMipmaps(snap::rhi::Texture* texture) {
+void BlitCommandEncoder::generateMipmaps(snap::rhi::Texture* texture,
+                                         snap::rhi::TextureLayout /*baseLayout*/,
+                                         snap::rhi::TextureLayout /*finalLayout*/) {
     Texture* mtlTexture = snap::rhi::backend::common::smart_cast<Texture>(texture);
 
     commandBuffer->tryPreserveInteropTexture(texture);
@@ -262,9 +284,9 @@ void BlitCommandEncoder::generateMipmaps(snap::rhi::Texture* texture) {
 void BlitCommandEncoder::pipelineBarrier(snap::rhi::PipelineStageBits srcStageMask,
                                          snap::rhi::PipelineStageBits dstStageMask,
                                          snap::rhi::DependencyFlags dependencyFlags,
-                                         std::span<snap::rhi::MemoryBarrierInfo> memoryBarriers,
-                                         std::span<snap::rhi::BufferMemoryBarrierInfo> bufferMemoryBarriers,
-                                         std::span<snap::rhi::TextureMemoryBarrierInfo> textureMemoryBarriers) {
+                                         std::span<const snap::rhi::MemoryBarrierInfo> memoryBarriers,
+                                         std::span<const snap::rhi::BufferMemoryBarrierInfo> bufferMemoryBarriers,
+                                         std::span<const snap::rhi::TextureMemoryBarrierInfo> textureMemoryBarriers) {
     /*
      * In Metal, resource hazards are generally managed automatically by the system for Blit command encoders.
      * */

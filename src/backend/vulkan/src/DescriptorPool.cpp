@@ -25,13 +25,19 @@ DescriptorPool::DescriptorPool(snap::rhi::backend::vulkan::Device* device,
     }
 
     availableSetCount = info.maxSets;
+
+    VkDescriptorPoolCreateFlags poolFlags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    if (static_cast<bool>(info.flags & snap::rhi::DescriptorPoolCreateFlags::PostBindUpdate)) {
+        poolFlags |= VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+    }
+
     const VkDescriptorPoolCreateInfo createInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .pNext = nullptr,
         /**
          * https://registry.khronos.org/vulkan/specs/latest/man/html/VkDescriptorPoolCreateFlagBits.html
          * **/
-        .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+        .flags = poolFlags,
         .maxSets = info.maxSets,
         .poolSizeCount = static_cast<uint32_t>(poolSizes.size()),
         .pPoolSizes = poolSizes.data(),
@@ -42,7 +48,9 @@ DescriptorPool::DescriptorPool(snap::rhi::backend::vulkan::Device* device,
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::DescriptorPoolOp,
-                      "[Vulkan::DescriptorPool] Cannot create DescriptorPool");
+                      "[Vulkan::DescriptorPool] Cannot create DescriptorPool (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
 }
 
 DescriptorPool::~DescriptorPool() {
@@ -54,8 +62,8 @@ DescriptorPool::~DescriptorPool() {
     descriptorPool = VK_NULL_HANDLE;
 }
 
-std::unique_ptr<VkDescriptorSet, std::function<void(VkDescriptorSet*)>> DescriptorPool::allocateDescriptorSet(
-    snap::rhi::backend::vulkan::DescriptorSetLayout* layout) const {
+DescriptorSetHandle DescriptorPool::allocateDescriptorSet(snap::rhi::backend::vulkan::DescriptorSetLayout* layout,
+                                                          const uint32_t variableDescriptorCount) const {
     const auto& descriptorSetLayoutInfo = layout->getCreateInfo();
     auto descriptorSetLayout = layout->getVkDescriptorSetLayout();
 
@@ -64,15 +72,15 @@ std::unique_ptr<VkDescriptorSet, std::function<void(VkDescriptorSet*)>> Descript
                         snap::rhi::ReportLevel::Warning,
                         snap::rhi::ValidationTag::DescriptorPoolOp,
                         "[Vulkan::DescriptorPool] Cannot allocate DescriptorSet, not enough sets");
-        return nullptr;
+        return {};
     }
-    --availableSetCount;
 
-    std::array<uint32_t, static_cast<size_t>(snap::rhi::DescriptorType::Count)> acquiredDescriptorTypeCount{};
-    std::ranges::fill(acquiredDescriptorTypeCount, 0);
-    for (const auto& poolSize : descriptorSetLayoutInfo.bindings) {
-        const auto type = static_cast<size_t>(poolSize.descriptorType);
-        ++acquiredDescriptorTypeCount[type];
+    DescriptorTypeCount acquiredDescriptorTypeCount{};
+    for (const auto& binding : descriptorSetLayoutInfo.bindings) {
+        // An array binding consumes `descriptorCount` descriptors; an unbounded tail consumes what this allocation
+        // requests (variableDescriptorCount).
+        acquiredDescriptorTypeCount[static_cast<size_t>(binding.descriptorType)] +=
+            binding.isUnboundedArray() ? variableDescriptorCount : binding.effectiveDescriptorCount();
     }
 
     for (size_t i = 0; i < acquiredDescriptorTypeCount.size(); ++i) {
@@ -82,42 +90,66 @@ std::unique_ptr<VkDescriptorSet, std::function<void(VkDescriptorSet*)>> Descript
                             snap::rhi::ValidationTag::DescriptorPoolOp,
                             "[Vulkan::DescriptorPool] Cannot allocate DescriptorSet, not enough descriptors{%d}",
                             i);
-            return nullptr;
+            return {};
         }
     }
 
-    for (size_t i = 0; i < acquiredDescriptorTypeCount.size(); ++i) {
-        availableDescriptorTypeCount[i] -= acquiredDescriptorTypeCount[i];
+    // The requested count must not exceed the layout's declared bound
+    // (VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-pSetLayouts-03046).
+    uint32_t variableCount = 0;
+    const void* allocPNext = nullptr;
+    VkDescriptorSetVariableDescriptorCountAllocateInfo variableCountInfo{};
+    if (const uint32_t declaredVariableCount = layout->getDeclaredVariableDescriptorCount();
+        declaredVariableCount > 0) {
+        variableCount = layout->hasUnboundedTail ? variableDescriptorCount : declaredVariableCount;
+        if (variableCount > declaredVariableCount) {
+            SNAP_RHI_REPORT(validationLayer,
+                            snap::rhi::ReportLevel::Error,
+                            snap::rhi::ValidationTag::DescriptorPoolOp,
+                            "[Vulkan::DescriptorPool] variableDescriptorCount (%u) exceeds the layout's declared "
+                            "bound (%u)",
+                            variableCount,
+                            declaredVariableCount);
+            return {};
+        }
+        variableCountInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO;
+        variableCountInfo.descriptorSetCount = 1u;
+        variableCountInfo.pDescriptorCounts = &variableCount;
+        allocPNext = &variableCountInfo;
     }
 
-    VkDescriptorSetAllocateInfo createInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-                                           .pNext = nullptr,
-                                           .descriptorPool = descriptorPool,
-                                           .descriptorSetCount = 1u,
-                                           .pSetLayouts = &descriptorSetLayout};
+    const VkDescriptorSetAllocateInfo createInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                                                 .pNext = allocPNext,
+                                                 .descriptorPool = descriptorPool,
+                                                 .descriptorSetCount = 1u,
+                                                 .pSetLayouts = &descriptorSetLayout};
     VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
-    VkResult result = vkAllocateDescriptorSets(vkDevice, &createInfo, &descriptorSet);
+    const VkResult result = vkAllocateDescriptorSets(vkDevice, &createInfo, &descriptorSet);
     if (result != VK_SUCCESS) {
         SNAP_RHI_REPORT(validationLayer,
                         snap::rhi::ReportLevel::Warning,
                         snap::rhi::ValidationTag::DescriptorPoolOp,
-                        "[Vulkan::DescriptorPool] Cannot allocate DescriptorSet");
-        return nullptr;
+                        "[Vulkan::DescriptorPool] Cannot allocate DescriptorSet (VkResult=%d, %s)",
+                        static_cast<int>(result),
+                        vkResultToString(result));
+        return {};
     }
 
-    return {new VkDescriptorSet(descriptorSet),
-            [this, resources = std::move(acquiredDescriptorTypeCount)](VkDescriptorSet* ptr) {
-                if (!ptr) {
-                    return;
-                }
+    // Commit the slot only on success — keeps the pool accounting consistent if allocation fails.
+    --availableSetCount;
+    for (size_t i = 0; i < acquiredDescriptorTypeCount.size(); ++i) {
+        availableDescriptorTypeCount[i] -= acquiredDescriptorTypeCount[i];
+    }
 
-                ++availableSetCount;
-                for (size_t i = 0; i < resources.size(); ++i) {
-                    availableDescriptorTypeCount[i] += resources[i];
-                }
+    return DescriptorSetHandle{this, descriptorSet, acquiredDescriptorTypeCount};
+}
 
-                vkFreeDescriptorSets(vkDevice, descriptorPool, 1, ptr);
-                delete ptr;
-            }};
+void DescriptorPool::freeDescriptorSet(VkDescriptorSet descriptorSet,
+                                       const DescriptorTypeCount& typeCounts) const noexcept {
+    ++availableSetCount;
+    for (size_t i = 0; i < typeCounts.size(); ++i) {
+        availableDescriptorTypeCount[i] += typeCounts[i];
+    }
+    vkFreeDescriptorSets(vkDevice, descriptorPool, 1, &descriptorSet);
 }
 } // namespace snap::rhi::backend::vulkan

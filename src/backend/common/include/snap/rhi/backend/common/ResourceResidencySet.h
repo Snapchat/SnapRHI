@@ -14,12 +14,32 @@
 #include <memory>
 #include <vector>
 
+namespace snap::rhi {
+class Fence;
+}
+
 namespace snap::rhi::backend::common {
 class Device;
+class ValidationLayer;
+
+#if SNAP_RHI_ENABLE_SLOW_VALIDATIONS()
+struct ResourceLifetimeDebugInfo {
+    snap::rhi::DeviceChild* resource = nullptr;
+    snap::rhi::ResourceType resourceType = snap::rhi::ResourceType::Undefined;
+    std::weak_ptr<snap::rhi::DeviceChild> weakRef;
+};
+
+using ResourceLifetimeSnapshot = std::vector<ResourceLifetimeDebugInfo>;
+
+void validateResourceLifetimeSnapshot(const ResourceLifetimeSnapshot& snapshot,
+                                      snap::rhi::Fence& completionFence,
+                                      uint64_t fenceGenerationID,
+                                      const ValidationLayer& validationLayer);
+#endif
 
 class ResourceResidencySet final {
 public:
-    enum class RetentionMode : uint32_t { RetainReferences, NonRetainableReferences };
+    enum class RetentionMode : uint32_t { RetainReferences, ObserveReferences };
 
 public:
     explicit ResourceResidencySet(Device* device, RetentionMode retentionMode = RetentionMode::RetainReferences);
@@ -32,18 +52,18 @@ public:
         }
 
 #if SNAP_RHI_ENABLE_SLOW_VALIDATIONS()
-        if (retentionMode == RetentionMode::NonRetainableReferences) {
+        if (retentionMode == RetentionMode::ObserveReferences) {
             pushDebugInfo(resource);
             return;
         }
 #endif
     }
-    void setRetentionMode(RetentionMode mode);
+    void reserve(size_t capacity);
+    void reset(RetentionMode mode) noexcept;
 
 #if SNAP_RHI_ENABLE_SLOW_VALIDATIONS()
-    void validateResourceLifetimes() const;
+    void appendResourceLifetimeSnapshot(ResourceLifetimeSnapshot& snapshot) const;
 #endif
-    void clear();
 
 private:
     Device* device = nullptr;
@@ -52,14 +72,9 @@ private:
     std::vector<std::shared_ptr<snap::rhi::DeviceChild>> container;
 
 #if SNAP_RHI_ENABLE_SLOW_VALIDATIONS()
-    struct ResourceDebugInfo {
-        snap::rhi::DeviceChild* resource = nullptr;
-        snap::rhi::ResourceType resourceType = snap::rhi::ResourceType::Undefined;
-        std::weak_ptr<snap::rhi::DeviceChild> weakRef;
-    };
     void pushDebugInfo(snap::rhi::DeviceChild* resource);
 
-    std::vector<ResourceDebugInfo> debugInfoContainer;
+    ResourceLifetimeSnapshot debugInfoContainer;
 #endif
     RetentionMode retentionMode = RetentionMode::RetainReferences;
 };

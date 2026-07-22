@@ -48,6 +48,9 @@ public:
         return GL_NONE;
     }
 
+    uint64_t getCPUMemoryUsage() const override;
+    uint64_t getGPUMemoryUsage() const override;
+
 private:
     std::byte* map(const snap::rhi::MemoryAccess access, const uint64_t offset, const uint64_t size) override {
         return map(access, offset, size, nullptr);

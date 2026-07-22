@@ -21,13 +21,12 @@ class Fence;
 /**
  * @brief GPU command queue used to submit command buffers for execution.
  *
- * Command queues are created by the backend `snap::rhi::Device` and represent the execution context for recorded
- * command buffers. Submission semantics (scheduling, synchronization primitives, and resource lifetime tracking) are
- * backend-specific.
+ * Command queues are created by the `snap::rhi::Device` and represent the execution context for recorded
+ * command buffers. Ordering between submissions is expressed through the semaphores and fences passed to
+ * `submitCommands()`.
  *
  * ## Thread-safety
- * Backends typically allow concurrent submissions, but `CommandQueue` itself does not guarantee thread-safety.
- * If you submit from multiple threads, externally synchronize as required by the backend/device.
+ * Not thread-safe. Submissions from multiple threads must be externally synchronized.
  */
 class CommandQueue : public snap::rhi::DeviceChild {
 public:
@@ -45,22 +44,14 @@ public:
      * @param fence Optional fence that will be signaled when the submission completes.
      *
      * ## Lifetime and synchronization contract
-     * - If @fence is not `nullptr`, it must be in the unsignaled state prior to submission.
+     * - If @p fence is not `nullptr`, it must be in the unsignaled state prior to submission.
      * - The application must ensure that submitted command buffers (and any resources they reference, depending on
      *   the command buffer create flags) remain valid until GPU execution has completed.
-     *
-     * ## Backend notes
-     * - Vulkan ultimately maps to `vkQueueSubmit` and may generate additional internal command buffers to perform
-     *   resource initialization (e.g., image layout transitions).
-     * - OpenGL replays recorded commands on the current context and optionally uses `glFlush` to ensure work is
-     * scheduled when a fence is requested or when waiting-until-scheduled.
-     * - Metal commits `MTLCommandBuffer` objects and may queue semaphore waits/signals on an auxiliary buffer.
-     * - NoOp backends may implement this as a no-op.
      */
-    virtual void submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphores,
+    virtual void submitCommands(std::span<snap::rhi::Semaphore* const> waitSemaphores,
                                 std::span<const snap::rhi::PipelineStageBits> waitDstStageMask,
-                                std::span<snap::rhi::CommandBuffer*> buffers,
-                                std::span<snap::rhi::Semaphore*> signalSemaphores,
+                                std::span<snap::rhi::CommandBuffer* const> buffers,
+                                std::span<snap::rhi::Semaphore* const> signalSemaphores,
                                 snap::rhi::CommandBufferWaitType waitType,
                                 snap::rhi::Fence* fence) = 0;
 
@@ -82,16 +73,14 @@ public:
     /**
      * @brief Blocks until previously submitted work is at least scheduled for execution.
      *
-     * @note On Vulkan, work is effectively scheduled at `vkQueueSubmit` time. On OpenGL, implementations may use
-     * `glFlush` to push commands to the driver.
+     * @note On devices where submission itself schedules the work, this returns immediately.
      */
     virtual void waitUntilScheduled() = 0;
 
     /**
      * @brief Blocks until all previously submitted work to this queue is completed.
      *
-     * @note Commonly maps to `vkQueueWaitIdle` (Vulkan), `-[MTLCommandBuffer waitUntilCompleted]` for the last
-     * submitted command buffer (Metal), or `glFinish`/equivalent mechanisms (OpenGL).
+     * When this call returns, all GPU work submitted to this queue before the call has finished executing.
      */
     virtual void waitIdle() = 0;
 

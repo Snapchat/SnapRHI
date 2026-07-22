@@ -40,6 +40,10 @@ public:
         return bufferSize;
     }
 
+    uint64_t getCPUMemoryUsage() const override {
+        return static_cast<uint64_t>(numBlocks) * sizeof(std::atomic_bool);
+    }
+
 private:
     const uint32_t bufferSize = 0;
     id<MTLBuffer> buffer = nil;

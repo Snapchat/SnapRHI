@@ -73,7 +73,9 @@ void Semaphore::signal() {
 void Semaphore::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    gl.objectPtrLabel(fence, label);
+    if (fence) {
+        gl.objectPtrLabel(fence, label);
+    }
 #endif
 }
 } // namespace snap::rhi::backend::opengl

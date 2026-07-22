@@ -750,9 +750,10 @@ void Texture::tryAllocate(DeviceContext* dc) {
     }
 
     auto* glDevice = snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::Device>(device);
-    ErrorCheckGuard glErrorCheckGuard(glDevice,
-                                      static_cast<bool>(validationLayer.getValidationTags() & ValidationTag::TextureOp),
-                                      [this]() { destroyGLTexture(); });
+    ValidationErrorCheckGuard<ValidationTag::TextureOp> glErrorCheckGuard(
+        glDevice, static_cast<bool>(validationLayer.getValidationTags() & ValidationTag::TextureOp), [this]() {
+            destroyGLTexture();
+        });
 
     if (textureInterop) {
         auto* glTextureInterop =

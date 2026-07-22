@@ -24,8 +24,10 @@
 #include "snap/rhi/Texture.hpp"
 #include <catch2/catch.hpp>
 #include <cstring>
+#include <functional>
 
-#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() || SNAP_RHI_OS_ANDROID()
+#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() ||                  \
+    SNAP_RHI_OS_ANDROID()
 
 /**
  * @brief Helper: creates all resources needed for a basic render pipeline test.
@@ -44,12 +46,11 @@ struct RenderTestResources {
     std::shared_ptr<snap::rhi::DescriptorSet> descriptorSet;
 };
 
-static std::optional<RenderTestResources> createRenderResources(
-    snap::rhi::Device* device,
-    const test_harness::DeviceTestContext& ctx) {
-
+static std::optional<RenderTestResources> createRenderResources(snap::rhi::Device* device,
+                                                                const test_harness::DeviceTestContext& ctx) {
     auto shaders = test_harness::createPassthroughShaders(device);
-    if (!shaders) return std::nullopt;
+    if (!shaders)
+        return std::nullopt;
 
     RenderTestResources res;
     res.shaders = *shaders;
@@ -71,23 +72,25 @@ static std::optional<RenderTestResources> createRenderResources(
 
     // Render pass
     snap::rhi::RenderPassCreateInfo rpInfo{};
+    rpInfo.attachments.resize(1);
     rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
     rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
     rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
     rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
-    rpInfo.attachmentCount = 1;
+    rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+    rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
 
-    rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0};
-    rpInfo.subpasses[0].colorAttachmentCount = 1;
-    rpInfo.subpassCount = 1;
+    rpInfo.subpasses.resize(1);
+    rpInfo.subpasses[0].colorAttachments.resize(1);
+    rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                               .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
     res.renderPass = device->createRenderPass(rpInfo);
 
     // Render target texture
     snap::rhi::TextureCreateInfo texInfo{};
     texInfo.format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
     texInfo.textureType = snap::rhi::TextureType::Texture2D;
-    texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment |
-                           snap::rhi::TextureUsage::TransferSrc |
+    texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment | snap::rhi::TextureUsage::TransferSrc |
                            snap::rhi::TextureUsage::Sampled;
     texInfo.sampleCount = snap::rhi::SampleCount::Count1;
     texInfo.mipLevels = 1;
@@ -109,24 +112,21 @@ static std::optional<RenderTestResources> createRenderResources(
     pipeInfo.renderPass = res.renderPass.get();
     pipeInfo.subpass = 0;
 
-    pipeInfo.vertexInputState.attributesCount = 2;
+    pipeInfo.vertexInputState.attributeDescription.resize(2);
     pipeInfo.vertexInputState.attributeDescription[0] = {
         .location = 0, .binding = 0, .offset = 0, .format = snap::rhi::VertexAttributeFormat::Float2};
     pipeInfo.vertexInputState.attributeDescription[1] = {
         .location = 1, .binding = 0, .offset = 8, .format = snap::rhi::VertexAttributeFormat::Float4};
-    pipeInfo.vertexInputState.bindingsCount = 1;
+    pipeInfo.vertexInputState.bindingDescription.resize(1);
     pipeInfo.vertexInputState.bindingDescription[0] = {.binding = 0, .stride = 24};
 
     pipeInfo.rasterizationState.rasterizationEnabled = true;
     pipeInfo.rasterizationState.cullMode = snap::rhi::CullMode::None;
-    pipeInfo.colorBlendState.colorAttachmentsCount = 1;
+    pipeInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
     pipeInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask = snap::rhi::ColorMask::All;
 
     if (res.shaders.glPipelineInfo) {
         pipeInfo.glRenderPipelineInfo = res.shaders.glPipelineInfo;
-    }
-    if (res.shaders.mtlRenderPipelineInfo) {
-        pipeInfo.mtlRenderPipelineInfo = res.shaders.mtlRenderPipelineInfo;
     }
 
     res.pipeline = device->createRenderPipeline(pipeInfo);
@@ -134,16 +134,30 @@ static std::optional<RenderTestResources> createRenderResources(
     // Vertex buffer (3 verts: pos vec2 + color vec4 = 24 bytes each)
     snap::rhi::BufferCreateInfo vbInfo{};
     vbInfo.bufferUsage = snap::rhi::BufferUsage::VertexBuffer;
-    vbInfo.memoryProperties =
-        snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+    vbInfo.memoryProperties = snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
     vbInfo.size = 3 * 24; // 3 vertices * 24 bytes
     res.vertexBuffer = device->createBuffer(vbInfo);
     {
         float verts[] = {
             // pos.x, pos.y, r, g, b, a
-            0.0f,  0.5f,  1.0f, 0.0f, 0.0f, 1.0f,
-           -0.5f, -0.5f,  0.0f, 1.0f, 0.0f, 1.0f,
-            0.5f, -0.5f,  0.0f, 0.0f, 1.0f, 1.0f,
+            0.0f,
+            0.5f,
+            1.0f,
+            0.0f,
+            0.0f,
+            1.0f,
+            -0.5f,
+            -0.5f,
+            0.0f,
+            1.0f,
+            0.0f,
+            1.0f,
+            0.5f,
+            -0.5f,
+            0.0f,
+            0.0f,
+            1.0f,
+            1.0f,
         };
         auto* mapped = res.vertexBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(verts));
         std::memcpy(mapped, verts, sizeof(verts));
@@ -153,8 +167,7 @@ static std::optional<RenderTestResources> createRenderResources(
     // Uniform buffer (vec4 colorMultiplier = white)
     snap::rhi::BufferCreateInfo ubInfo{};
     ubInfo.bufferUsage = snap::rhi::BufferUsage::UniformBuffer;
-    ubInfo.memoryProperties =
-        snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+    ubInfo.memoryProperties = snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
     ubInfo.size = 16;
     res.uniformBuffer = device->createBuffer(ubInfo);
     {
@@ -182,9 +195,9 @@ static std::optional<RenderTestResources> createRenderResources(
 TEST_CASE("RenderCommandEncoder — Basic draw call", "[api][rendering][encoder]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             auto res = createRenderResources(ctx->device.get(), *ctx);
@@ -195,7 +208,7 @@ TEST_CASE("RenderCommandEncoder — Basic draw call", "[api][rendering][encoder]
 
             // ── Draw triangle ──────────────────────────────────
             {
-                auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+                auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
                 REQUIRE(cmdBuf != nullptr);
 
                 auto* renderEncoder = cmdBuf->getRenderCommandEncoder();
@@ -211,23 +224,22 @@ TEST_CASE("RenderCommandEncoder — Basic draw call", "[api][rendering][encoder]
                 renderEncoder->beginEncoding(rpBegin);
                 renderEncoder->setViewport({0, 0, 64, 64, 0.0f, 1.0f});
                 renderEncoder->bindRenderPipeline(res->pipeline.get());
-                renderEncoder->bindVertexBuffer(0, res->vertexBuffer.get(), 0);
-                renderEncoder->bindDescriptorSet(0, res->descriptorSet.get(), {});
-                renderEncoder->draw(3, 0, 1);
+                renderEncoder->bindVertexBuffer(0, res->pipelineLayout.get(), res->vertexBuffer.get(), 0);
+                renderEncoder->bindDescriptorSet(0, res->pipelineLayout.get(), res->descriptorSet.get(), {});
+                renderEncoder->draw(3, 0, 1, 0);
                 renderEncoder->endEncoding();
 
-                ctx->commandQueue->submitCommandBuffer(
-                    cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+                ctx->commandQueue->submitCommandBuffer(cmdBuf.get(),
+                                                       snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
                 // Readback & verify pixel output
                 auto pixels = test_harness::readbackTexture(
-                    ctx->device.get(), ctx->commandQueue, res->renderTarget.get(), 64, 64);
+                    ctx->device.get(), ctx->commandPool.get(), res->renderTarget.get(), 64, 64);
                 REQUIRE(pixels.size() == 64u * 64u);
 
                 // Corner (0,0) should be the clear color (black, opaque)
                 test_harness::Pixel clearPx{0, 0, 0, 255};
-                CHECK(test_harness::pixelApproxEqual(
-                    test_harness::getPixel(pixels, 64, 0, 0), clearPx, 5));
+                CHECK(test_harness::pixelApproxEqual(test_harness::getPixel(pixels, 64, 0, 0), clearPx, 5));
 
                 // Triangle must have produced non-black pixels
                 CHECK(test_harness::hasNonBlackPixel(pixels));
@@ -235,7 +247,7 @@ TEST_CASE("RenderCommandEncoder — Basic draw call", "[api][rendering][encoder]
 
             // ── Dynamic state ──────────────────────────────────
             {
-                auto cmdBuf2 = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+                auto cmdBuf2 = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
                 auto* enc2 = cmdBuf2->getRenderCommandEncoder();
 
                 snap::rhi::RenderPassBeginInfo rpBegin2{};
@@ -250,13 +262,13 @@ TEST_CASE("RenderCommandEncoder — Basic draw call", "[api][rendering][encoder]
                 enc2->bindRenderPipeline(res->pipeline.get());
                 enc2->setStencilReference(snap::rhi::StencilFace::FrontAndBack, 0);
                 enc2->setBlendConstants(1.0f, 1.0f, 1.0f, 1.0f);
-                enc2->bindVertexBuffer(0, res->vertexBuffer.get(), 0);
-                enc2->bindDescriptorSet(0, res->descriptorSet.get(), {});
-                enc2->draw(3, 0, 1);
+                enc2->bindVertexBuffer(0, res->pipelineLayout.get(), res->vertexBuffer.get(), 0);
+                enc2->bindDescriptorSet(0, res->pipelineLayout.get(), res->descriptorSet.get(), {});
+                enc2->draw(3, 0, 1, 0);
                 enc2->endEncoding();
 
-                ctx->commandQueue->submitCommandBuffer(
-                    cmdBuf2.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+                ctx->commandQueue->submitCommandBuffer(cmdBuf2.get(),
+                                                       snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
             }
 
             ctx->commandQueue->waitIdle();
@@ -267,16 +279,18 @@ TEST_CASE("RenderCommandEncoder — Basic draw call", "[api][rendering][encoder]
 TEST_CASE("RenderCommandEncoder — Dynamic rendering (VK_KHR_dynamic_rendering)", "[api][rendering][dynamic]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         // Dynamic rendering requires specific capability
         const auto& caps = ctx->device->getCapabilities();
-        if (!caps.isDynamicRenderingSupported) continue;
+        if (!caps.isDynamicRenderingSupported)
+            continue;
 
         auto shaders = test_harness::createPassthroughShaders(ctx->device.get());
-        if (!shaders) continue;
+        if (!shaders)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             // DS layout + pipeline layout (same as above)
@@ -296,8 +310,7 @@ TEST_CASE("RenderCommandEncoder — Dynamic rendering (VK_KHR_dynamic_rendering)
             snap::rhi::TextureCreateInfo texInfo{};
             texInfo.format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             texInfo.textureType = snap::rhi::TextureType::Texture2D;
-            texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment |
-                                   snap::rhi::TextureUsage::TransferSrc |
+            texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment | snap::rhi::TextureUsage::TransferSrc |
                                    snap::rhi::TextureUsage::Sampled;
             texInfo.sampleCount = snap::rhi::SampleCount::Count1;
             texInfo.mipLevels = 1;
@@ -308,24 +321,21 @@ TEST_CASE("RenderCommandEncoder — Dynamic rendering (VK_KHR_dynamic_rendering)
             snap::rhi::RenderPipelineCreateInfo pipeInfo{};
             pipeInfo.stages = {shaders->vertexShader.get(), shaders->fragmentShader.get()};
             pipeInfo.pipelineLayout = pipelineLayout.get();
-            pipeInfo.attachmentFormatsCreateInfo.colorAttachmentFormats = {snap::rhi::PixelFormat::R8G8B8A8Unorm};
-            pipeInfo.vertexInputState.attributesCount = 2;
+            pipeInfo.pipelineRenderingCreateInfo.colorAttachmentFormats = {snap::rhi::PixelFormat::R8G8B8A8Unorm};
+            pipeInfo.vertexInputState.attributeDescription.resize(2);
             pipeInfo.vertexInputState.attributeDescription[0] = {
                 .location = 0, .binding = 0, .offset = 0, .format = snap::rhi::VertexAttributeFormat::Float2};
             pipeInfo.vertexInputState.attributeDescription[1] = {
                 .location = 1, .binding = 0, .offset = 8, .format = snap::rhi::VertexAttributeFormat::Float4};
-            pipeInfo.vertexInputState.bindingsCount = 1;
+            pipeInfo.vertexInputState.bindingDescription.resize(1);
             pipeInfo.vertexInputState.bindingDescription[0] = {.binding = 0, .stride = 24};
             pipeInfo.rasterizationState.rasterizationEnabled = true;
             pipeInfo.rasterizationState.cullMode = snap::rhi::CullMode::None;
-            pipeInfo.colorBlendState.colorAttachmentsCount = 1;
+            pipeInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
             pipeInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask = snap::rhi::ColorMask::All;
 
             if (shaders->glPipelineInfo) {
                 pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
-            }
-            if (shaders->mtlRenderPipelineInfo) {
-                pipeInfo.mtlRenderPipelineInfo = shaders->mtlRenderPipelineInfo;
             }
 
             auto pipeline = ctx->device->createRenderPipeline(pipeInfo);
@@ -340,9 +350,24 @@ TEST_CASE("RenderCommandEncoder — Dynamic rendering (VK_KHR_dynamic_rendering)
             auto vertexBuffer = ctx->device->createBuffer(vbInfo);
             {
                 float verts[] = {
-                    0.0f,  0.5f,  1.0f, 0.0f, 0.0f, 1.0f,
-                   -0.5f, -0.5f,  0.0f, 1.0f, 0.0f, 1.0f,
-                    0.5f, -0.5f,  0.0f, 0.0f, 1.0f, 1.0f,
+                    0.0f,
+                    0.5f,
+                    1.0f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    -0.5f,
+                    -0.5f,
+                    0.0f,
+                    1.0f,
+                    0.0f,
+                    1.0f,
+                    0.5f,
+                    -0.5f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    1.0f,
                 };
                 auto* mapped = vertexBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(verts));
                 std::memcpy(mapped, verts, sizeof(verts));
@@ -376,13 +401,38 @@ TEST_CASE("RenderCommandEncoder — Dynamic rendering (VK_KHR_dynamic_rendering)
             descriptorSet->bindUniformBuffer(0, uniformBuffer.get());
 
             // Begin dynamic rendering
-            auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
+
+            // Dynamic rendering does not transition layouts implicitly: the texture must already be in the layout
+            // we declare on the attachment. Drive Undefined -> ColorAttachmentOptimal explicitly via a blit-encoder
+            // pipelineBarrier before kicking off the render encoder.
+            {
+                auto* prepBlit = cmdBuf->getBlitCommandEncoder();
+                prepBlit->beginEncoding();
+                snap::rhi::TextureMemoryBarrierInfo toColor{
+                    .srcAccessMask = snap::rhi::AccessFlags::None,
+                    .dstAccessMask = snap::rhi::AccessFlags::ColorAttachmentWrite,
+                    .oldLayout = snap::rhi::TextureLayout::Undefined,
+                    .newLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal,
+                    .texture = renderTarget.get(),
+                    .subresourceRange = {.baseMipLevel = 0, .levelCount = 1, .baseArrayLayer = 0, .layerCount = 1},
+                };
+                prepBlit->pipelineBarrier(snap::rhi::PipelineStageBits::TopOfPipeBit,
+                                          snap::rhi::PipelineStageBits::ColorAttachmentOutputBit,
+                                          {},
+                                          {},
+                                          {},
+                                          {&toColor, 1});
+                prepBlit->endEncoding();
+            }
+
             auto* renderEncoder = cmdBuf->getRenderCommandEncoder();
 
             snap::rhi::RenderingAttachmentInfo colorAtt{};
             colorAtt.attachment.texture = renderTarget.get();
             colorAtt.loadOp = snap::rhi::AttachmentLoadOp::Clear;
             colorAtt.storeOp = snap::rhi::AttachmentStoreOp::Store;
+            colorAtt.layout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
             colorAtt.clearValue.color.float32 = {0.0f, 0.0f, 0.0f, 1.0f};
 
             snap::rhi::RenderingInfo renderingInfo{};
@@ -390,17 +440,16 @@ TEST_CASE("RenderCommandEncoder — Dynamic rendering (VK_KHR_dynamic_rendering)
             renderEncoder->beginEncoding(renderingInfo);
             renderEncoder->setViewport({0, 0, 64, 64, 0.0f, 1.0f});
             renderEncoder->bindRenderPipeline(pipeline.get());
-            renderEncoder->bindVertexBuffer(0, vertexBuffer.get(), 0);
-            renderEncoder->bindDescriptorSet(0, descriptorSet.get(), {});
-            renderEncoder->draw(3, 0, 1);
+            renderEncoder->bindVertexBuffer(0, pipelineLayout.get(), vertexBuffer.get(), 0);
+            renderEncoder->bindDescriptorSet(0, pipelineLayout.get(), descriptorSet.get(), {});
+            renderEncoder->draw(3, 0, 1, 0);
             renderEncoder->endEncoding();
 
-            ctx->commandQueue->submitCommandBuffer(
-                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
             // Readback & verify
-            auto pixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, renderTarget.get(), 64, 64);
+            auto pixels =
+                test_harness::readbackTexture(ctx->device.get(), ctx->commandPool.get(), renderTarget.get(), 64, 64);
             REQUIRE(pixels.size() == 64u * 64u);
             CHECK(test_harness::hasNonBlackPixel(pixels));
         }
@@ -410,13 +459,14 @@ TEST_CASE("RenderCommandEncoder — Dynamic rendering (VK_KHR_dynamic_rendering)
 TEST_CASE("RenderCommandEncoder — Indexed draw", "[api][rendering][indexed]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             auto res = createRenderResources(ctx->device.get(), *ctx);
-            if (!res) continue;
+            if (!res)
+                continue;
 
             // Index buffer (3 indices)
             snap::rhi::BufferCreateInfo ibInfo{};
@@ -432,7 +482,7 @@ TEST_CASE("RenderCommandEncoder — Indexed draw", "[api][rendering][indexed]") 
                 indexBuffer->unmap();
             }
 
-            auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
             auto* renderEncoder = cmdBuf->getRenderCommandEncoder();
 
             snap::rhi::RenderPassBeginInfo rpBegin{};
@@ -445,23 +495,91 @@ TEST_CASE("RenderCommandEncoder — Indexed draw", "[api][rendering][indexed]") 
             renderEncoder->beginEncoding(rpBegin);
             renderEncoder->setViewport({0, 0, 64, 64, 0.0f, 1.0f});
             renderEncoder->bindRenderPipeline(res->pipeline.get());
-            renderEncoder->bindVertexBuffer(0, res->vertexBuffer.get(), 0);
+            renderEncoder->bindVertexBuffer(0, res->pipelineLayout.get(), res->vertexBuffer.get(), 0);
             renderEncoder->bindIndexBuffer(indexBuffer.get(), 0, snap::rhi::IndexType::UInt16);
-            renderEncoder->bindDescriptorSet(0, res->descriptorSet.get(), {});
-            renderEncoder->drawIndexed(3, 0, 1);
+            renderEncoder->bindDescriptorSet(0, res->pipelineLayout.get(), res->descriptorSet.get(), {});
+            renderEncoder->drawIndexed(3, 0, 1, 0);
             renderEncoder->endEncoding();
 
-            ctx->commandQueue->submitCommandBuffer(
-                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
             // Readback & verify indexed draw output
             auto pixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, res->renderTarget.get(), 64, 64);
+                ctx->device.get(), ctx->commandPool.get(), res->renderTarget.get(), 64, 64);
             REQUIRE(pixels.size() == 64u * 64u);
 
             test_harness::Pixel clearPx{0, 0, 0, 255};
-            CHECK(test_harness::pixelApproxEqual(
-                test_harness::getPixel(pixels, 64, 0, 0), clearPx, 5));
+            CHECK(test_harness::pixelApproxEqual(test_harness::getPixel(pixels, 64, 0, 0), clearPx, 5));
+            CHECK(test_harness::hasNonBlackPixel(pixels));
+
+            ctx->commandQueue->waitIdle();
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 8-bit index buffers (IndexType::UInt8). Gated on Capabilities::isUInt8IndexSupported —
+// always on OpenGL/ES, on Vulkan with VK_EXT_index_type_uint8, never on Metal. Renders the
+// same triangle as the UInt16 indexed draw above.
+// ─────────────────────────────────────────────────────────────────────────────
+TEST_CASE("RenderCommandEncoder — Indexed draw (UInt8 indices)", "[api][rendering][indexed][u8]") {
+    auto apis = test_harness::getAvailableAPIs();
+    for (const auto& api : apis) {
+        auto ctx = test_harness::createTestContext(api);
+        if (!ctx)
+            continue;
+
+        if (!ctx->device->getCapabilities().isUInt8IndexSupported) {
+            WARN("UInt8 index buffers not supported on " << ctx->apiName << ", skipping");
+            continue;
+        }
+
+        SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
+            auto res = createRenderResources(ctx->device.get(), *ctx);
+            if (!res)
+                continue;
+
+            // Index buffer (3 one-byte indices).
+            snap::rhi::BufferCreateInfo ibInfo{};
+            ibInfo.bufferUsage = snap::rhi::BufferUsage::IndexBuffer;
+            ibInfo.memoryProperties =
+                snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+            ibInfo.size = 3 * sizeof(uint8_t);
+            auto indexBuffer = ctx->device->createBuffer(ibInfo);
+            {
+                uint8_t indices[] = {0, 1, 2};
+                auto* mapped = indexBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(indices));
+                std::memcpy(mapped, indices, sizeof(indices));
+                indexBuffer->unmap();
+            }
+
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
+            auto* renderEncoder = cmdBuf->getRenderCommandEncoder();
+
+            snap::rhi::RenderPassBeginInfo rpBegin{};
+            rpBegin.renderPass = res->renderPass.get();
+            rpBegin.framebuffer = res->framebuffer.get();
+            snap::rhi::ClearValue cv{};
+            cv.color.float32 = {0.0f, 0.0f, 0.0f, 1.0f};
+            rpBegin.clearValues.push_back(cv);
+
+            renderEncoder->beginEncoding(rpBegin);
+            renderEncoder->setViewport({0, 0, 64, 64, 0.0f, 1.0f});
+            renderEncoder->bindRenderPipeline(res->pipeline.get());
+            renderEncoder->bindVertexBuffer(0, res->pipelineLayout.get(), res->vertexBuffer.get(), 0);
+            renderEncoder->bindIndexBuffer(indexBuffer.get(), 0, snap::rhi::IndexType::UInt8);
+            renderEncoder->bindDescriptorSet(0, res->pipelineLayout.get(), res->descriptorSet.get(), {});
+            renderEncoder->drawIndexed(3, 0, 1, 0);
+            renderEncoder->endEncoding();
+
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+
+            auto pixels = test_harness::readbackTexture(
+                ctx->device.get(), ctx->commandPool.get(), res->renderTarget.get(), 64, 64);
+            REQUIRE(pixels.size() == 64u * 64u);
+
+            test_harness::Pixel clearPx{0, 0, 0, 255};
+            CHECK(test_harness::pixelApproxEqual(test_harness::getPixel(pixels, 64, 0, 0), clearPx, 5));
             CHECK(test_harness::hasNonBlackPixel(pixels));
 
             ctx->commandQueue->waitIdle();
@@ -475,9 +593,9 @@ TEST_CASE("RenderCommandEncoder — Indexed draw", "[api][rendering][indexed]") 
 TEST_CASE("RenderCommandEncoder — Instanced draw", "[api][rendering][instancing]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             auto res = createRenderResources(ctx->device.get(), *ctx);
@@ -489,55 +607,57 @@ TEST_CASE("RenderCommandEncoder — Instanced draw", "[api][rendering][instancin
             // ── Single-instance reference ─────────────────────
             std::vector<test_harness::Pixel> singleInstancePixels;
             {
-                auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+                auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
                 auto* enc = cmdBuf->getRenderCommandEncoder();
                 snap::rhi::RenderPassBeginInfo rpBegin{};
                 rpBegin.renderPass = res->renderPass.get();
                 rpBegin.framebuffer = res->framebuffer.get();
-                snap::rhi::ClearValue cv{}; cv.color.float32 = {0, 0, 0, 1};
+                snap::rhi::ClearValue cv{};
+                cv.color.float32 = {0, 0, 0, 1};
                 rpBegin.clearValues.push_back(cv);
                 enc->beginEncoding(rpBegin);
                 enc->setViewport({0, 0, 64, 64, 0, 1});
                 enc->bindRenderPipeline(res->pipeline.get());
-                enc->bindVertexBuffer(0, res->vertexBuffer.get(), 0);
-                enc->bindDescriptorSet(0, res->descriptorSet.get(), {});
-                enc->draw(3, 0, 1);
+                enc->bindVertexBuffer(0, res->pipelineLayout.get(), res->vertexBuffer.get(), 0);
+                enc->bindDescriptorSet(0, res->pipelineLayout.get(), res->descriptorSet.get(), {});
+                enc->draw(3, 0, 1, 0);
                 enc->endEncoding();
-                ctx->commandQueue->submitCommandBuffer(
-                    cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+                ctx->commandQueue->submitCommandBuffer(cmdBuf.get(),
+                                                       snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
                 singleInstancePixels = test_harness::readbackTexture(
-                    ctx->device.get(), ctx->commandQueue, res->renderTarget.get(), 64, 64);
+                    ctx->device.get(), ctx->commandPool.get(), res->renderTarget.get(), 64, 64);
             }
             REQUIRE(test_harness::hasNonBlackPixel(singleInstancePixels));
 
             // ── Multi-instance draw ───────────────────────────
             {
-                auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+                auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
                 auto* enc = cmdBuf->getRenderCommandEncoder();
                 snap::rhi::RenderPassBeginInfo rpBegin{};
                 rpBegin.renderPass = res->renderPass.get();
                 rpBegin.framebuffer = res->framebuffer.get();
-                snap::rhi::ClearValue cv{}; cv.color.float32 = {0, 0, 0, 1};
+                snap::rhi::ClearValue cv{};
+                cv.color.float32 = {0, 0, 0, 1};
                 rpBegin.clearValues.push_back(cv);
                 enc->beginEncoding(rpBegin);
                 enc->setViewport({0, 0, 64, 64, 0, 1});
                 enc->bindRenderPipeline(res->pipeline.get());
-                enc->bindVertexBuffer(0, res->vertexBuffer.get(), 0);
-                enc->bindDescriptorSet(0, res->descriptorSet.get(), {});
-                enc->draw(3, 0, 4); // 4 instances
+                enc->bindVertexBuffer(0, res->pipelineLayout.get(), res->vertexBuffer.get(), 0);
+                enc->bindDescriptorSet(0, res->pipelineLayout.get(), res->descriptorSet.get(), {});
+                enc->draw(3, 0, 4, 0); // 4 instances
                 enc->endEncoding();
-                ctx->commandQueue->submitCommandBuffer(
-                    cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+                ctx->commandQueue->submitCommandBuffer(cmdBuf.get(),
+                                                       snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
             }
             auto multiPixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, res->renderTarget.get(), 64, 64);
+                ctx->device.get(), ctx->commandPool.get(), res->renderTarget.get(), 64, 64);
             REQUIRE(multiPixels.size() == 64u * 64u);
             CHECK(test_harness::hasNonBlackPixel(multiPixels));
 
             // Without per-instance data all instances overlap — output should match
             // single-instance result pixel-for-pixel (proves instancing didn't corrupt state).
             auto singleAvg = test_harness::averageColor(singleInstancePixels);
-            auto multiAvg  = test_harness::averageColor(multiPixels);
+            auto multiAvg = test_harness::averageColor(multiPixels);
             CHECK(test_harness::pixelApproxEqual(singleAvg, multiAvg, 5));
 
             // ── Indexed instanced draw ────────────────────────
@@ -554,27 +674,275 @@ TEST_CASE("RenderCommandEncoder — Instanced draw", "[api][rendering][instancin
                 indexBuffer->unmap();
             }
             {
-                auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+                auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
                 auto* enc = cmdBuf->getRenderCommandEncoder();
                 snap::rhi::RenderPassBeginInfo rpBegin{};
                 rpBegin.renderPass = res->renderPass.get();
                 rpBegin.framebuffer = res->framebuffer.get();
-                snap::rhi::ClearValue cv{}; cv.color.float32 = {0, 0, 0, 1};
+                snap::rhi::ClearValue cv{};
+                cv.color.float32 = {0, 0, 0, 1};
                 rpBegin.clearValues.push_back(cv);
                 enc->beginEncoding(rpBegin);
                 enc->setViewport({0, 0, 64, 64, 0, 1});
                 enc->bindRenderPipeline(res->pipeline.get());
-                enc->bindVertexBuffer(0, res->vertexBuffer.get(), 0);
+                enc->bindVertexBuffer(0, res->pipelineLayout.get(), res->vertexBuffer.get(), 0);
                 enc->bindIndexBuffer(indexBuffer.get(), 0, snap::rhi::IndexType::UInt16);
-                enc->bindDescriptorSet(0, res->descriptorSet.get(), {});
-                enc->drawIndexed(3, 0, 4); // 4 instances, indexed
+                enc->bindDescriptorSet(0, res->pipelineLayout.get(), res->descriptorSet.get(), {});
+                enc->drawIndexed(3, 0, 4, 0); // 4 instances, indexed
                 enc->endEncoding();
-                ctx->commandQueue->submitCommandBuffer(
-                    cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+                ctx->commandQueue->submitCommandBuffer(cmdBuf.get(),
+                                                       snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
             }
             auto indexedPixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, res->renderTarget.get(), 64, 64);
+                ctx->device.get(), ctx->commandPool.get(), res->renderTarget.get(), 64, 64);
             CHECK(test_harness::hasNonBlackPixel(indexedPixels));
+
+            ctx->commandQueue->waitIdle();
+        }
+    }
+}
+
+// Ranged instanced drawing — draw `instanceCount` instances starting at instance index `baseInstance`.
+//
+// Uses a pipeline with a per-instance color binding: position is per-vertex (binding 0), color is per-instance
+// (binding 1, divisor=1). The per-instance color buffer holds N distinct colors. A single-instance draw with
+// `baseInstance = k` must rasterize the triangle in `colors[k]`. A backend that silently drops `baseInstance`
+// (or wires it wrong) would rasterize `colors[0]` and fail this test — that's what's missing in the bare
+// "any non-black pixel" version.
+TEST_CASE("RenderCommandEncoder — Ranged instanced draw (baseInstance)", "[api][rendering][instancing][baseinstance]") {
+    auto apis = test_harness::getAvailableAPIs();
+    for (const auto& api : apis) {
+        auto ctx = test_harness::createTestContext(api);
+        if (!ctx)
+            continue;
+
+        SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
+            if (!ctx->device->getCapabilities().isBaseInstanceSupported) {
+                WARN("Skipping baseInstance draw test for " << ctx->apiName << ": cap not supported");
+                break;
+            }
+
+            auto shaders = test_harness::createPassthroughShaders(ctx->device.get());
+            if (!shaders) {
+                WARN("Skipping baseInstance draw test for " << ctx->apiName << ": no passthrough shaders");
+                break;
+            }
+
+            auto* device = ctx->device.get();
+
+            // Pipeline layout: matches the passthrough UBO descriptor set.
+            snap::rhi::DescriptorSetLayoutCreateInfo dsLayoutInfo{};
+            dsLayoutInfo.bindings.push_back({
+                .binding = 0,
+                .descriptorType = snap::rhi::DescriptorType::UniformBuffer,
+                .stageBits = snap::rhi::ShaderStageBits::AllGraphics,
+            });
+            auto dsLayout = device->createDescriptorSetLayout(dsLayoutInfo);
+            snap::rhi::DescriptorSetLayout* layouts[] = {dsLayout.get()};
+            snap::rhi::PipelineLayoutCreateInfo plInfo{};
+            plInfo.setLayouts = layouts;
+            auto pipelineLayout = device->createPipelineLayout(plInfo);
+
+            // Render pass + 64x64 R8G8B8A8 target.
+            snap::rhi::RenderPassCreateInfo rpInfo{};
+            rpInfo.attachments.resize(1);
+            rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
+            rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
+            rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
+            rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
+            rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+            rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
+            rpInfo.subpasses.resize(1);
+            rpInfo.subpasses[0].colorAttachments.resize(1);
+            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                                       .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
+            auto renderPass = device->createRenderPass(rpInfo);
+
+            snap::rhi::TextureCreateInfo texInfo{};
+            texInfo.format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
+            texInfo.textureType = snap::rhi::TextureType::Texture2D;
+            texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment | snap::rhi::TextureUsage::TransferSrc |
+                                   snap::rhi::TextureUsage::Sampled;
+            texInfo.sampleCount = snap::rhi::SampleCount::Count1;
+            texInfo.mipLevels = 1;
+            texInfo.size = {64, 64, 1};
+            auto renderTarget = device->createTexture(texInfo);
+
+            snap::rhi::FramebufferCreateInfo fbInfo{};
+            fbInfo.renderPass = renderPass.get();
+            fbInfo.attachments = {renderTarget.get()};
+            fbInfo.width = 64;
+            fbInfo.height = 64;
+            auto framebuffer = device->createFramebuffer(fbInfo);
+
+            // Pipeline: location 0 = pos vec2 (binding 0, per-vertex), location 1 = color vec4 (binding 1,
+            // per-instance).
+            snap::rhi::RenderPipelineCreateInfo pipeInfo{};
+            pipeInfo.stages = {shaders->vertexShader.get(), shaders->fragmentShader.get()};
+            pipeInfo.pipelineLayout = pipelineLayout.get();
+            pipeInfo.renderPass = renderPass.get();
+            pipeInfo.subpass = 0;
+            pipeInfo.vertexInputState.attributeDescription.resize(2);
+            pipeInfo.vertexInputState.attributeDescription[0] = {
+                .location = 0, .binding = 0, .offset = 0, .format = snap::rhi::VertexAttributeFormat::Float2};
+            pipeInfo.vertexInputState.attributeDescription[1] = {
+                .location = 1, .binding = 1, .offset = 0, .format = snap::rhi::VertexAttributeFormat::Float4};
+            pipeInfo.vertexInputState.bindingDescription.resize(2);
+            pipeInfo.vertexInputState.bindingDescription[0] = {
+                .binding = 0, .stride = 8, .inputRate = snap::rhi::VertexInputRate::PerVertex};
+            pipeInfo.vertexInputState.bindingDescription[1] = {
+                .binding = 1, .divisor = 1, .stride = 16, .inputRate = snap::rhi::VertexInputRate::PerInstance};
+            pipeInfo.rasterizationState.rasterizationEnabled = true;
+            pipeInfo.rasterizationState.cullMode = snap::rhi::CullMode::None;
+            pipeInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
+            pipeInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask = snap::rhi::ColorMask::All;
+            if (shaders->glPipelineInfo) {
+                pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
+            }
+            auto pipeline = device->createRenderPipeline(pipeInfo);
+            if (!pipeline) {
+                WARN("Skipping baseInstance draw test for " << ctx->apiName << ": pipeline creation failed");
+                break;
+            }
+
+            // Per-vertex positions (triangle filling most of NDC).
+            snap::rhi::BufferCreateInfo posInfo{};
+            posInfo.bufferUsage = snap::rhi::BufferUsage::VertexBuffer;
+            posInfo.memoryProperties =
+                snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+            posInfo.size = 3 * 8;
+            auto posBuffer = device->createBuffer(posInfo);
+            {
+                float pos[] = {0.0f, 0.8f, -0.8f, -0.8f, 0.8f, -0.8f};
+                std::memcpy(posBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(pos)), pos, sizeof(pos));
+                posBuffer->unmap();
+            }
+
+            // Per-instance colors — 8 entries with distinct primary colors so any mis-indexing is obvious.
+            constexpr uint32_t kInstanceCount = 8;
+            const std::array<std::array<float, 4>, kInstanceCount> kColors{{
+                {{1.0f, 0.0f, 0.0f, 1.0f}}, // 0: red
+                {{0.0f, 1.0f, 0.0f, 1.0f}}, // 1: green
+                {{0.0f, 0.0f, 1.0f, 1.0f}}, // 2: blue
+                {{1.0f, 1.0f, 0.0f, 1.0f}}, // 3: yellow
+                {{1.0f, 0.0f, 1.0f, 1.0f}}, // 4: magenta
+                {{0.0f, 1.0f, 1.0f, 1.0f}}, // 5: cyan
+                {{1.0f, 0.5f, 0.0f, 1.0f}}, // 6: orange
+                {{0.5f, 0.0f, 1.0f, 1.0f}}, // 7: purple
+            }};
+            snap::rhi::BufferCreateInfo colorInfo{};
+            colorInfo.bufferUsage = snap::rhi::BufferUsage::VertexBuffer;
+            colorInfo.memoryProperties =
+                snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+            colorInfo.size = kInstanceCount * 16;
+            auto colorBuffer = device->createBuffer(colorInfo);
+            std::memcpy(
+                colorBuffer->map(snap::rhi::MemoryAccess::Write, 0, colorInfo.size), kColors.data(), colorInfo.size);
+            colorBuffer->unmap();
+
+            // Passthrough shader multiplies by a UBO colorMultiplier — set it to identity.
+            snap::rhi::BufferCreateInfo uboInfo{};
+            uboInfo.bufferUsage = snap::rhi::BufferUsage::UniformBuffer;
+            uboInfo.memoryProperties =
+                snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+            uboInfo.size = 16;
+            auto uniformBuffer = device->createBuffer(uboInfo);
+            {
+                float ubo[] = {1.0f, 1.0f, 1.0f, 1.0f};
+                std::memcpy(uniformBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(ubo)), ubo, sizeof(ubo));
+                uniformBuffer->unmap();
+            }
+
+            snap::rhi::DescriptorPoolCreateInfo poolInfo{};
+            poolInfo.maxSets = 1;
+            poolInfo.descriptorCount[static_cast<size_t>(snap::rhi::DescriptorType::UniformBuffer)] = 1;
+            auto descriptorPool = device->createDescriptorPool(poolInfo);
+
+            snap::rhi::DescriptorSetCreateInfo dsInfo{};
+            dsInfo.descriptorPool = descriptorPool.get();
+            dsInfo.descriptorSetLayout = dsLayout.get();
+            auto descriptorSet = device->createDescriptorSet(dsInfo);
+            descriptorSet->bindUniformBuffer(0, uniformBuffer.get());
+
+            // Index buffer used only for the drawIndexed subcase.
+            snap::rhi::BufferCreateInfo ibInfo{};
+            ibInfo.bufferUsage = snap::rhi::BufferUsage::IndexBuffer;
+            ibInfo.memoryProperties =
+                snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+            ibInfo.size = 3 * sizeof(uint16_t);
+            auto indexBuffer = device->createBuffer(ibInfo);
+            {
+                uint16_t idx[] = {0, 1, 2};
+                std::memcpy(indexBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(idx)), idx, sizeof(idx));
+                indexBuffer->unmap();
+            }
+
+            auto submit = [&](const std::function<void(snap::rhi::RenderCommandEncoder*)>& issueDraws) {
+                auto cmdBuf = device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
+                auto* enc = cmdBuf->getRenderCommandEncoder();
+                snap::rhi::RenderPassBeginInfo rpBegin{};
+                rpBegin.renderPass = renderPass.get();
+                rpBegin.framebuffer = framebuffer.get();
+                snap::rhi::ClearValue cv{};
+                cv.color.float32 = {0, 0, 0, 1};
+                rpBegin.clearValues.push_back(cv);
+                enc->beginEncoding(rpBegin);
+                enc->setViewport({0, 0, 64, 64, 0, 1});
+                enc->bindRenderPipeline(pipeline.get());
+                enc->bindVertexBuffer(0, pipelineLayout.get(), posBuffer.get(), 0);
+                enc->bindVertexBuffer(1, pipelineLayout.get(), colorBuffer.get(), 0);
+                enc->bindIndexBuffer(indexBuffer.get(), 0, snap::rhi::IndexType::UInt16);
+                enc->bindDescriptorSet(0, pipelineLayout.get(), descriptorSet.get(), {});
+                issueDraws(enc);
+                enc->endEncoding();
+                ctx->commandQueue->submitCommandBuffer(cmdBuf.get(),
+                                                       snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+                return test_harness::readbackTexture(device, ctx->commandPool.get(), renderTarget.get(), 64, 64);
+            };
+
+            // Expected color when drawing 1 instance at the given baseInstance.
+            auto expectedPixel = [&](uint32_t baseInstance) {
+                const auto& c = kColors[baseInstance];
+                return test_harness::Pixel{static_cast<uint8_t>(c[0] * 255.0f + 0.5f),
+                                           static_cast<uint8_t>(c[1] * 255.0f + 0.5f),
+                                           static_cast<uint8_t>(c[2] * 255.0f + 0.5f),
+                                           static_cast<uint8_t>(c[3] * 255.0f + 0.5f)};
+            };
+
+            // Center pixel (32, 32) falls inside the triangle for the positions we set above.
+            constexpr uint32_t kCx = 32, kCy = 32;
+
+            // Single instance, baseInstance = 0 — reference (red).
+            {
+                auto pixels = submit([](snap::rhi::RenderCommandEncoder* enc) { enc->draw(3, 0, 1, 0); });
+                CHECK(test_harness::pixelApproxEqual(test_harness::getPixel(pixels, 64, kCx, kCy), expectedPixel(0)));
+            }
+            // baseInstance = 3 — must rasterize as yellow, not red. This is the assertion a silent drop fails.
+            {
+                auto pixels =
+                    submit([](snap::rhi::RenderCommandEncoder* enc) { enc->draw(3, 0, 1, /*baseInstance=*/3); });
+                CHECK(test_harness::pixelApproxEqual(test_harness::getPixel(pixels, 64, kCx, kCy), expectedPixel(3)));
+            }
+            // baseInstance = 7 — purple.
+            {
+                auto pixels =
+                    submit([](snap::rhi::RenderCommandEncoder* enc) { enc->draw(3, 0, 1, /*baseInstance=*/7); });
+                CHECK(test_harness::pixelApproxEqual(test_harness::getPixel(pixels, 64, kCx, kCy), expectedPixel(7)));
+            }
+            // Two consecutive draws with different baseInstance values inside one render pass — exercises the
+            // OpenGL per-instance VB rebind path. Second draw must win at the center pixel.
+            {
+                auto pixels = submit([](snap::rhi::RenderCommandEncoder* enc) {
+                    enc->draw(3, 0, 1, /*baseInstance=*/2); // blue
+                    enc->draw(3, 0, 1, /*baseInstance=*/5); // cyan
+                });
+                CHECK(test_harness::pixelApproxEqual(test_harness::getPixel(pixels, 64, kCx, kCy), expectedPixel(5)));
+            }
+            // drawIndexed with baseInstance — orange.
+            {
+                auto pixels = submit([](auto* enc) { enc->drawIndexed(3, 0, 1, /*baseInstance=*/6); });
+                CHECK(test_harness::pixelApproxEqual(test_harness::getPixel(pixels, 64, kCx, kCy), expectedPixel(6)));
+            }
 
             ctx->commandQueue->waitIdle();
         }
@@ -587,12 +955,13 @@ TEST_CASE("RenderCommandEncoder — Instanced draw", "[api][rendering][instancin
 TEST_CASE("RenderCommandEncoder — Alpha blending", "[api][rendering][blending]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         auto shaders = test_harness::createPassthroughShaders(ctx->device.get());
-        if (!shaders) continue;
+        if (!shaders)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             // DS layout + pipeline layout
@@ -610,21 +979,23 @@ TEST_CASE("RenderCommandEncoder — Alpha blending", "[api][rendering][blending]
 
             // Render pass + render target
             snap::rhi::RenderPassCreateInfo rpInfo{};
+            rpInfo.attachments.resize(1);
             rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
             rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
             rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
-            rpInfo.attachmentCount = 1;
-            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0};
-            rpInfo.subpasses[0].colorAttachmentCount = 1;
-            rpInfo.subpassCount = 1;
+            rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+            rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
+            rpInfo.subpasses.resize(1);
+            rpInfo.subpasses[0].colorAttachments.resize(1);
+            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                                       .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
             auto renderPass = ctx->device->createRenderPass(rpInfo);
 
             snap::rhi::TextureCreateInfo texInfo{};
             texInfo.format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             texInfo.textureType = snap::rhi::TextureType::Texture2D;
-            texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment |
-                                   snap::rhi::TextureUsage::TransferSrc |
+            texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment | snap::rhi::TextureUsage::TransferSrc |
                                    snap::rhi::TextureUsage::Sampled;
             texInfo.sampleCount = snap::rhi::SampleCount::Count1;
             texInfo.mipLevels = 1;
@@ -644,18 +1015,18 @@ TEST_CASE("RenderCommandEncoder — Alpha blending", "[api][rendering][blending]
             pipeInfo.pipelineLayout = pipelineLayout.get();
             pipeInfo.renderPass = renderPass.get();
             pipeInfo.subpass = 0;
-            pipeInfo.vertexInputState.attributesCount = 2;
+            pipeInfo.vertexInputState.attributeDescription.resize(2);
             pipeInfo.vertexInputState.attributeDescription[0] = {
                 .location = 0, .binding = 0, .offset = 0, .format = snap::rhi::VertexAttributeFormat::Float2};
             pipeInfo.vertexInputState.attributeDescription[1] = {
                 .location = 1, .binding = 0, .offset = 8, .format = snap::rhi::VertexAttributeFormat::Float4};
-            pipeInfo.vertexInputState.bindingsCount = 1;
+            pipeInfo.vertexInputState.bindingDescription.resize(1);
             pipeInfo.vertexInputState.bindingDescription[0] = {.binding = 0, .stride = 24};
             pipeInfo.rasterizationState.rasterizationEnabled = true;
             pipeInfo.rasterizationState.cullMode = snap::rhi::CullMode::None;
 
             // Alpha blend: SrcAlpha / OneMinusSrcAlpha
-            pipeInfo.colorBlendState.colorAttachmentsCount = 1;
+            pipeInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
             auto& blendState = pipeInfo.colorBlendState.colorAttachmentsBlendState[0];
             blendState.blendEnable = true;
             blendState.srcColorBlendFactor = snap::rhi::BlendFactor::SrcAlpha;
@@ -666,8 +1037,8 @@ TEST_CASE("RenderCommandEncoder — Alpha blending", "[api][rendering][blending]
             blendState.alphaBlendOp = snap::rhi::BlendOp::Add;
             blendState.colorWriteMask = snap::rhi::ColorMask::All;
 
-            if (shaders->glPipelineInfo) pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
-            if (shaders->mtlRenderPipelineInfo) pipeInfo.mtlRenderPipelineInfo = shaders->mtlRenderPipelineInfo;
+            if (shaders->glPipelineInfo)
+                pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
 
             auto pipeline = ctx->device->createRenderPipeline(pipeInfo);
             REQUIRE(pipeline != nullptr);
@@ -682,12 +1053,9 @@ TEST_CASE("RenderCommandEncoder — Alpha blending", "[api][rendering][blending]
             {
                 // Full-screen quad: red color, 50% alpha
                 float verts[] = {
-                    -1.0f, -1.0f,  1.0f, 0.0f, 0.0f, 0.5f,
-                     1.0f, -1.0f,  1.0f, 0.0f, 0.0f, 0.5f,
-                     1.0f,  1.0f,  1.0f, 0.0f, 0.0f, 0.5f,
-                    -1.0f, -1.0f,  1.0f, 0.0f, 0.0f, 0.5f,
-                     1.0f,  1.0f,  1.0f, 0.0f, 0.0f, 0.5f,
-                    -1.0f,  1.0f,  1.0f, 0.0f, 0.0f, 0.5f,
+                    -1.0f, -1.0f, 1.0f, 0.0f, 0.0f, 0.5f, 1.0f,  -1.0f, 1.0f, 0.0f, 0.0f, 0.5f,
+                    1.0f,  1.0f,  1.0f, 0.0f, 0.0f, 0.5f, -1.0f, -1.0f, 1.0f, 0.0f, 0.0f, 0.5f,
+                    1.0f,  1.0f,  1.0f, 0.0f, 0.0f, 0.5f, -1.0f, 1.0f,  1.0f, 0.0f, 0.0f, 0.5f,
                 };
                 auto* mapped = vertexBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(verts));
                 std::memcpy(mapped, verts, sizeof(verts));
@@ -719,7 +1087,7 @@ TEST_CASE("RenderCommandEncoder — Alpha blending", "[api][rendering][blending]
             ds->bindUniformBuffer(0, uniformBuffer.get());
 
             // Draw
-            auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
             auto* renderEncoder = cmdBuf->getRenderCommandEncoder();
 
             snap::rhi::RenderPassBeginInfo rpBegin{};
@@ -732,16 +1100,15 @@ TEST_CASE("RenderCommandEncoder — Alpha blending", "[api][rendering][blending]
             renderEncoder->beginEncoding(rpBegin);
             renderEncoder->setViewport({0, 0, 64, 64, 0.0f, 1.0f});
             renderEncoder->bindRenderPipeline(pipeline.get());
-            renderEncoder->bindVertexBuffer(0, vertexBuffer.get(), 0);
-            renderEncoder->bindDescriptorSet(0, ds.get(), {});
-            renderEncoder->draw(6, 0, 1);
+            renderEncoder->bindVertexBuffer(0, pipelineLayout.get(), vertexBuffer.get(), 0);
+            renderEncoder->bindDescriptorSet(0, pipelineLayout.get(), ds.get(), {});
+            renderEncoder->draw(6, 0, 1, 0);
             renderEncoder->endEncoding();
 
-            ctx->commandQueue->submitCommandBuffer(
-                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
-            auto pixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, renderTarget.get(), 64, 64);
+            auto pixels =
+                test_harness::readbackTexture(ctx->device.get(), ctx->commandPool.get(), renderTarget.get(), 64, 64);
             REQUIRE(pixels.size() == 64u * 64u);
 
             // Clear was blue (0,0,255,255). Triangle is red at 50% alpha.
@@ -767,12 +1134,13 @@ TEST_CASE("RenderCommandEncoder — Alpha blending", "[api][rendering][blending]
 TEST_CASE("RenderCommandEncoder — Depth testing", "[api][rendering][depth]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         auto shaders = test_harness::createPassthroughShaders(ctx->device.get());
-        if (!shaders) continue;
+        if (!shaders)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             // DS layout + pipeline layout
@@ -790,19 +1158,25 @@ TEST_CASE("RenderCommandEncoder — Depth testing", "[api][rendering][depth]") {
 
             // Render pass with color + depth attachment
             snap::rhi::RenderPassCreateInfo rpInfo{};
+            rpInfo.attachments.resize(2);
             rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
             rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
             rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
+            rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+            rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
             rpInfo.attachments[1].format = snap::rhi::PixelFormat::Depth16Unorm;
             rpInfo.attachments[1].samples = snap::rhi::SampleCount::Count1;
             rpInfo.attachments[1].loadOp = snap::rhi::AttachmentLoadOp::Clear;
             rpInfo.attachments[1].storeOp = snap::rhi::AttachmentStoreOp::DontCare;
-            rpInfo.attachmentCount = 2;
-            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0};
-            rpInfo.subpasses[0].colorAttachmentCount = 1;
-            rpInfo.subpasses[0].depthStencilAttachment = {.attachment = 1};
-            rpInfo.subpassCount = 1;
+            rpInfo.attachments[1].initialLayout = snap::rhi::TextureLayout::Undefined;
+            rpInfo.attachments[1].finalLayout = snap::rhi::TextureLayout::DepthStencilAttachmentOptimal;
+            rpInfo.subpasses.resize(1);
+            rpInfo.subpasses[0].colorAttachments.resize(1);
+            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                                       .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
+            rpInfo.subpasses[0].depthStencilAttachment = {
+                .attachment = 1, .layout = snap::rhi::TextureLayout::DepthStencilAttachmentOptimal};
             auto renderPass = ctx->device->createRenderPass(rpInfo);
             REQUIRE(renderPass != nullptr);
 
@@ -811,8 +1185,7 @@ TEST_CASE("RenderCommandEncoder — Depth testing", "[api][rendering][depth]") {
             colorTexInfo.format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             colorTexInfo.textureType = snap::rhi::TextureType::Texture2D;
             colorTexInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment |
-                                        snap::rhi::TextureUsage::TransferSrc |
-                                        snap::rhi::TextureUsage::Sampled;
+                                        snap::rhi::TextureUsage::TransferSrc | snap::rhi::TextureUsage::Sampled;
             colorTexInfo.sampleCount = snap::rhi::SampleCount::Count1;
             colorTexInfo.mipLevels = 1;
             colorTexInfo.size = {64, 64, 1};
@@ -842,23 +1215,23 @@ TEST_CASE("RenderCommandEncoder — Depth testing", "[api][rendering][depth]") {
             pipeInfo.pipelineLayout = pipelineLayout.get();
             pipeInfo.renderPass = renderPass.get();
             pipeInfo.subpass = 0;
-            pipeInfo.vertexInputState.attributesCount = 2;
+            pipeInfo.vertexInputState.attributeDescription.resize(2);
             pipeInfo.vertexInputState.attributeDescription[0] = {
                 .location = 0, .binding = 0, .offset = 0, .format = snap::rhi::VertexAttributeFormat::Float2};
             pipeInfo.vertexInputState.attributeDescription[1] = {
                 .location = 1, .binding = 0, .offset = 8, .format = snap::rhi::VertexAttributeFormat::Float4};
-            pipeInfo.vertexInputState.bindingsCount = 1;
+            pipeInfo.vertexInputState.bindingDescription.resize(1);
             pipeInfo.vertexInputState.bindingDescription[0] = {.binding = 0, .stride = 24};
             pipeInfo.rasterizationState.rasterizationEnabled = true;
             pipeInfo.rasterizationState.cullMode = snap::rhi::CullMode::None;
-            pipeInfo.colorBlendState.colorAttachmentsCount = 1;
+            pipeInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
             pipeInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask = snap::rhi::ColorMask::All;
             pipeInfo.depthStencilState.depthTest = true;
             pipeInfo.depthStencilState.depthWrite = true;
             pipeInfo.depthStencilState.depthFunc = snap::rhi::CompareFunction::Less;
 
-            if (shaders->glPipelineInfo) pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
-            if (shaders->mtlRenderPipelineInfo) pipeInfo.mtlRenderPipelineInfo = shaders->mtlRenderPipelineInfo;
+            if (shaders->glPipelineInfo)
+                pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
 
             auto pipeline = ctx->device->createRenderPipeline(pipeInfo);
             REQUIRE(pipeline != nullptr);
@@ -870,13 +1243,20 @@ TEST_CASE("RenderCommandEncoder — Depth testing", "[api][rendering][depth]") {
                 snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
             ubInfo.size = 16;
             auto uniformBuffer = ctx->device->createBuffer(ubInfo);
-            { float ubo[] = {1,1,1,1}; auto* m = uniformBuffer->map(snap::rhi::MemoryAccess::Write, 0, 16); std::memcpy(m, ubo, 16); uniformBuffer->unmap(); }
+            {
+                float ubo[] = {1, 1, 1, 1};
+                auto* m = uniformBuffer->map(snap::rhi::MemoryAccess::Write, 0, 16);
+                std::memcpy(m, ubo, 16);
+                uniformBuffer->unmap();
+            }
 
             snap::rhi::DescriptorPoolCreateInfo poolInfo{};
             poolInfo.maxSets = 1;
             poolInfo.descriptorCount[static_cast<size_t>(snap::rhi::DescriptorType::UniformBuffer)] = 1;
             auto pool = ctx->device->createDescriptorPool(poolInfo);
-            snap::rhi::DescriptorSetCreateInfo dsci{}; dsci.descriptorPool = pool.get(); dsci.descriptorSetLayout = dsLayout.get();
+            snap::rhi::DescriptorSetCreateInfo dsci{};
+            dsci.descriptorPool = pool.get();
+            dsci.descriptorSetLayout = dsLayout.get();
             auto ds = ctx->device->createDescriptorSet(dsci);
             ds->bindUniformBuffer(0, uniformBuffer.get());
 
@@ -892,18 +1272,86 @@ TEST_CASE("RenderCommandEncoder — Depth testing", "[api][rendering][depth]") {
             {
                 float verts[] = {
                     // Green quad at z=0.0 (near plane — this should win)
-                    -1, -1,  0, 1, 0, 1,   1, -1,  0, 1, 0, 1,   1,  1,  0, 1, 0, 1,
-                    -1, -1,  0, 1, 0, 1,   1,  1,  0, 1, 0, 1,  -1,  1,  0, 1, 0, 1,
+                    -1,
+                    -1,
+                    0,
+                    1,
+                    0,
+                    1,
+                    1,
+                    -1,
+                    0,
+                    1,
+                    0,
+                    1,
+                    1,
+                    1,
+                    0,
+                    1,
+                    0,
+                    1,
+                    -1,
+                    -1,
+                    0,
+                    1,
+                    0,
+                    1,
+                    1,
+                    1,
+                    0,
+                    1,
+                    0,
+                    1,
+                    -1,
+                    1,
+                    0,
+                    1,
+                    0,
+                    1,
                     // Red quad at z=0.5 (farther — should be occluded)
-                    -1, -1,  1, 0, 0, 1,   1, -1,  1, 0, 0, 1,   1,  1,  1, 0, 0, 1,
-                    -1, -1,  1, 0, 0, 1,   1,  1,  1, 0, 0, 1,  -1,  1,  1, 0, 0, 1,
+                    -1,
+                    -1,
+                    1,
+                    0,
+                    0,
+                    1,
+                    1,
+                    -1,
+                    1,
+                    0,
+                    0,
+                    1,
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    1,
+                    -1,
+                    -1,
+                    1,
+                    0,
+                    0,
+                    1,
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    1,
+                    -1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    1,
                 };
                 auto* m = vertexBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(verts));
                 std::memcpy(m, verts, sizeof(verts));
                 vertexBuffer->unmap();
             }
 
-            auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
             auto* enc = cmdBuf->getRenderCommandEncoder();
 
             snap::rhi::RenderPassBeginInfo rpBegin{};
@@ -919,16 +1367,15 @@ TEST_CASE("RenderCommandEncoder — Depth testing", "[api][rendering][depth]") {
             enc->beginEncoding(rpBegin);
             enc->setViewport({0, 0, 64, 64, 0.0f, 1.0f});
             enc->bindRenderPipeline(pipeline.get());
-            enc->bindVertexBuffer(0, vertexBuffer.get(), 0);
-            enc->bindDescriptorSet(0, ds.get(), {});
-            enc->draw(12, 0, 1); // draw both quads
+            enc->bindVertexBuffer(0, pipelineLayout.get(), vertexBuffer.get(), 0);
+            enc->bindDescriptorSet(0, pipelineLayout.get(), ds.get(), {});
+            enc->draw(12, 0, 1, 0); // draw both quads
             enc->endEncoding();
 
-            ctx->commandQueue->submitCommandBuffer(
-                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
-            auto pixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, colorTex.get(), 64, 64);
+            auto pixels =
+                test_harness::readbackTexture(ctx->device.get(), ctx->commandPool.get(), colorTex.get(), 64, 64);
             REQUIRE(pixels.size() == 64u * 64u);
 
             // The green quad was drawn first at z=0, the red quad at z=0.5.
@@ -948,12 +1395,13 @@ TEST_CASE("RenderCommandEncoder — Depth testing", "[api][rendering][depth]") {
 TEST_CASE("RenderCommandEncoder — Back-face culling", "[api][rendering][culling]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         auto shaders = test_harness::createPassthroughShaders(ctx->device.get());
-        if (!shaders) continue;
+        if (!shaders)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             // DS layout + pipeline layout
@@ -971,21 +1419,23 @@ TEST_CASE("RenderCommandEncoder — Back-face culling", "[api][rendering][cullin
 
             // Render pass + RT
             snap::rhi::RenderPassCreateInfo rpInfo{};
+            rpInfo.attachments.resize(1);
             rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
             rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
             rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
-            rpInfo.attachmentCount = 1;
-            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0};
-            rpInfo.subpasses[0].colorAttachmentCount = 1;
-            rpInfo.subpassCount = 1;
+            rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+            rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
+            rpInfo.subpasses.resize(1);
+            rpInfo.subpasses[0].colorAttachments.resize(1);
+            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                                       .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
             auto renderPass = ctx->device->createRenderPass(rpInfo);
 
             snap::rhi::TextureCreateInfo texInfo{};
             texInfo.format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             texInfo.textureType = snap::rhi::TextureType::Texture2D;
-            texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment |
-                                   snap::rhi::TextureUsage::TransferSrc |
+            texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment | snap::rhi::TextureUsage::TransferSrc |
                                    snap::rhi::TextureUsage::Sampled;
             texInfo.sampleCount = snap::rhi::SampleCount::Count1;
             texInfo.mipLevels = 1;
@@ -1005,21 +1455,21 @@ TEST_CASE("RenderCommandEncoder — Back-face culling", "[api][rendering][cullin
             pipeInfo.pipelineLayout = pipelineLayout.get();
             pipeInfo.renderPass = renderPass.get();
             pipeInfo.subpass = 0;
-            pipeInfo.vertexInputState.attributesCount = 2;
+            pipeInfo.vertexInputState.attributeDescription.resize(2);
             pipeInfo.vertexInputState.attributeDescription[0] = {
                 .location = 0, .binding = 0, .offset = 0, .format = snap::rhi::VertexAttributeFormat::Float2};
             pipeInfo.vertexInputState.attributeDescription[1] = {
                 .location = 1, .binding = 0, .offset = 8, .format = snap::rhi::VertexAttributeFormat::Float4};
-            pipeInfo.vertexInputState.bindingsCount = 1;
+            pipeInfo.vertexInputState.bindingDescription.resize(1);
             pipeInfo.vertexInputState.bindingDescription[0] = {.binding = 0, .stride = 24};
             pipeInfo.rasterizationState.rasterizationEnabled = true;
             pipeInfo.rasterizationState.cullMode = snap::rhi::CullMode::Back;
             pipeInfo.rasterizationState.windingMode = snap::rhi::Winding::CCW;
-            pipeInfo.colorBlendState.colorAttachmentsCount = 1;
+            pipeInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
             pipeInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask = snap::rhi::ColorMask::All;
 
-            if (shaders->glPipelineInfo) pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
-            if (shaders->mtlRenderPipelineInfo) pipeInfo.mtlRenderPipelineInfo = shaders->mtlRenderPipelineInfo;
+            if (shaders->glPipelineInfo)
+                pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
 
             auto pipeline = ctx->device->createRenderPipeline(pipeInfo);
             REQUIRE(pipeline != nullptr);
@@ -1032,9 +1482,9 @@ TEST_CASE("RenderCommandEncoder — Back-face culling", "[api][rendering][cullin
             ubInfo.size = 16;
             auto ubo = ctx->device->createBuffer(ubInfo);
             {
-                float d[] = {1,1,1,1};
-                auto* m = ubo->map(snap::rhi::MemoryAccess::Write,0,16);
-                std::memcpy(m,d,16);
+                float d[] = {1, 1, 1, 1};
+                auto* m = ubo->map(snap::rhi::MemoryAccess::Write, 0, 16);
+                std::memcpy(m, d, 16);
                 ubo->unmap();
             }
 
@@ -1042,7 +1492,9 @@ TEST_CASE("RenderCommandEncoder — Back-face culling", "[api][rendering][cullin
             poolInfo.maxSets = 1;
             poolInfo.descriptorCount[static_cast<size_t>(snap::rhi::DescriptorType::UniformBuffer)] = 1;
             auto pool = ctx->device->createDescriptorPool(poolInfo);
-            snap::rhi::DescriptorSetCreateInfo dsci{}; dsci.descriptorPool = pool.get(); dsci.descriptorSetLayout = dsLayout.get();
+            snap::rhi::DescriptorSetCreateInfo dsci{};
+            dsci.descriptorPool = pool.get();
+            dsci.descriptorSetLayout = dsLayout.get();
             auto ds = ctx->device->createDescriptorSet(dsci);
             ds->bindUniformBuffer(0, ubo.get());
 
@@ -1061,14 +1513,44 @@ TEST_CASE("RenderCommandEncoder — Back-face culling", "[api][rendering][cullin
                 // OpenGL/Metal: CW in screen-space → (-1,-1), (0,1), (1,-1)
                 // Vulkan:       CCW in clip-space becomes CW after Y-flip → (-1,-1), (1,-1), (0,1)
                 float verts_ogl[] = {
-                    -1.0f, -1.0f,  1.0f, 0.0f, 0.0f, 1.0f,
-                     0.0f,  1.0f,  1.0f, 0.0f, 0.0f, 1.0f,
-                     1.0f, -1.0f,  1.0f, 0.0f, 0.0f, 1.0f,
+                    -1.0f,
+                    -1.0f,
+                    1.0f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    0.0f,
+                    1.0f,
+                    1.0f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    1.0f,
+                    -1.0f,
+                    1.0f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
                 };
                 float verts_vk[] = {
-                    -1.0f, -1.0f,  1.0f, 0.0f, 0.0f, 1.0f,
-                     1.0f, -1.0f,  1.0f, 0.0f, 0.0f, 1.0f,
-                     0.0f,  1.0f,  1.0f, 0.0f, 0.0f, 1.0f,
+                    -1.0f,
+                    -1.0f,
+                    1.0f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    1.0f,
+                    -1.0f,
+                    1.0f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    0.0f,
+                    1.0f,
+                    1.0f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
                 };
                 const float* verts = isVulkan ? verts_vk : verts_ogl;
                 auto* m = vertexBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(verts_ogl));
@@ -1076,7 +1558,7 @@ TEST_CASE("RenderCommandEncoder — Back-face culling", "[api][rendering][cullin
                 vertexBuffer->unmap();
             }
 
-            auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
             auto* enc = cmdBuf->getRenderCommandEncoder();
 
             snap::rhi::RenderPassBeginInfo rpBegin{};
@@ -1089,16 +1571,15 @@ TEST_CASE("RenderCommandEncoder — Back-face culling", "[api][rendering][cullin
             enc->beginEncoding(rpBegin);
             enc->setViewport({0, 0, 64, 64, 0.0f, 1.0f});
             enc->bindRenderPipeline(pipeline.get());
-            enc->bindVertexBuffer(0, vertexBuffer.get(), 0);
-            enc->bindDescriptorSet(0, ds.get(), {});
-            enc->draw(3, 0, 1);
+            enc->bindVertexBuffer(0, pipelineLayout.get(), vertexBuffer.get(), 0);
+            enc->bindDescriptorSet(0, pipelineLayout.get(), ds.get(), {});
+            enc->draw(3, 0, 1, 0);
             enc->endEncoding();
 
-            ctx->commandQueue->submitCommandBuffer(
-                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
-            auto pixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, renderTarget.get(), 64, 64);
+            auto pixels =
+                test_harness::readbackTexture(ctx->device.get(), ctx->commandPool.get(), renderTarget.get(), 64, 64);
             REQUIRE(pixels.size() == 64u * 64u);
 
             // The CW-wound triangle should have been culled.
@@ -1122,9 +1603,9 @@ TEST_CASE("RenderCommandEncoder — Back-face culling", "[api][rendering][cullin
 TEST_CASE("RenderCommandEncoder — Viewport clipping", "[api][rendering][viewport]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             auto res = createRenderResources(ctx->device.get(), *ctx);
@@ -1142,15 +1623,15 @@ TEST_CASE("RenderCommandEncoder — Viewport clipping", "[api][rendering][viewpo
             auto fullscreenVB = ctx->device->createBuffer(vbInfo);
             {
                 float verts[] = {
-                    -1, -1,  0, 1, 0, 1,   1, -1,  0, 1, 0, 1,   1,  1,  0, 1, 0, 1,
-                    -1, -1,  0, 1, 0, 1,   1,  1,  0, 1, 0, 1,  -1,  1,  0, 1, 0, 1,
+                    -1, -1, 0, 1, 0, 1, 1, -1, 0, 1, 0, 1, 1,  1, 0, 1, 0, 1,
+                    -1, -1, 0, 1, 0, 1, 1, 1,  0, 1, 0, 1, -1, 1, 0, 1, 0, 1,
                 };
                 auto* m = fullscreenVB->map(snap::rhi::MemoryAccess::Write, 0, sizeof(verts));
                 std::memcpy(m, verts, sizeof(verts));
                 fullscreenVB->unmap();
             }
 
-            auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
             auto* enc = cmdBuf->getRenderCommandEncoder();
 
             snap::rhi::RenderPassBeginInfo rpBegin{};
@@ -1164,16 +1645,15 @@ TEST_CASE("RenderCommandEncoder — Viewport clipping", "[api][rendering][viewpo
             // Small viewport: only top-left 32×32 of the 64×64 RT
             enc->setViewport({0, 0, 32, 32, 0.0f, 1.0f});
             enc->bindRenderPipeline(res->pipeline.get());
-            enc->bindVertexBuffer(0, fullscreenVB.get(), 0);
-            enc->bindDescriptorSet(0, res->descriptorSet.get(), {});
-            enc->draw(6, 0, 1);
+            enc->bindVertexBuffer(0, res->pipelineLayout.get(), fullscreenVB.get(), 0);
+            enc->bindDescriptorSet(0, res->pipelineLayout.get(), res->descriptorSet.get(), {});
+            enc->draw(6, 0, 1, 0);
             enc->endEncoding();
 
-            ctx->commandQueue->submitCommandBuffer(
-                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
             auto pixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, res->renderTarget.get(), 64, 64);
+                ctx->device.get(), ctx->commandPool.get(), res->renderTarget.get(), 64, 64);
             REQUIRE(pixels.size() == 64u * 64u);
 
             // Pixel at (16,16) is inside the viewport — should be green
@@ -1196,12 +1676,13 @@ TEST_CASE("RenderCommandEncoder — Viewport clipping", "[api][rendering][viewpo
 TEST_CASE("RenderCommandEncoder — Color write mask", "[api][rendering][writemask]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         auto shaders = test_harness::createPassthroughShaders(ctx->device.get());
-        if (!shaders) continue;
+        if (!shaders)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             snap::rhi::DescriptorSetLayoutCreateInfo dsLayoutInfo{};
@@ -1217,21 +1698,23 @@ TEST_CASE("RenderCommandEncoder — Color write mask", "[api][rendering][writema
             auto pipelineLayout = ctx->device->createPipelineLayout(plInfo);
 
             snap::rhi::RenderPassCreateInfo rpInfo{};
+            rpInfo.attachments.resize(1);
             rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count1;
             rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
             rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::Store;
-            rpInfo.attachmentCount = 1;
-            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0};
-            rpInfo.subpasses[0].colorAttachmentCount = 1;
-            rpInfo.subpassCount = 1;
+            rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+            rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
+            rpInfo.subpasses.resize(1);
+            rpInfo.subpasses[0].colorAttachments.resize(1);
+            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                                       .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
             auto renderPass = ctx->device->createRenderPass(rpInfo);
 
             snap::rhi::TextureCreateInfo texInfo{};
             texInfo.format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             texInfo.textureType = snap::rhi::TextureType::Texture2D;
-            texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment |
-                                   snap::rhi::TextureUsage::TransferSrc |
+            texInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment | snap::rhi::TextureUsage::TransferSrc |
                                    snap::rhi::TextureUsage::Sampled;
             texInfo.sampleCount = snap::rhi::SampleCount::Count1;
             texInfo.mipLevels = 1;
@@ -1251,21 +1734,20 @@ TEST_CASE("RenderCommandEncoder — Color write mask", "[api][rendering][writema
             pipeInfo.pipelineLayout = pipelineLayout.get();
             pipeInfo.renderPass = renderPass.get();
             pipeInfo.subpass = 0;
-            pipeInfo.vertexInputState.attributesCount = 2;
+            pipeInfo.vertexInputState.attributeDescription.resize(2);
             pipeInfo.vertexInputState.attributeDescription[0] = {
                 .location = 0, .binding = 0, .offset = 0, .format = snap::rhi::VertexAttributeFormat::Float2};
             pipeInfo.vertexInputState.attributeDescription[1] = {
                 .location = 1, .binding = 0, .offset = 8, .format = snap::rhi::VertexAttributeFormat::Float4};
-            pipeInfo.vertexInputState.bindingsCount = 1;
+            pipeInfo.vertexInputState.bindingDescription.resize(1);
             pipeInfo.vertexInputState.bindingDescription[0] = {.binding = 0, .stride = 24};
             pipeInfo.rasterizationState.rasterizationEnabled = true;
             pipeInfo.rasterizationState.cullMode = snap::rhi::CullMode::None;
-            pipeInfo.colorBlendState.colorAttachmentsCount = 1;
-            pipeInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask =
-                snap::rhi::ColorMask::R; // only red
+            pipeInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
+            pipeInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask = snap::rhi::ColorMask::R; // only red
 
-            if (shaders->glPipelineInfo) pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
-            if (shaders->mtlRenderPipelineInfo) pipeInfo.mtlRenderPipelineInfo = shaders->mtlRenderPipelineInfo;
+            if (shaders->glPipelineInfo)
+                pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
 
             auto pipeline = ctx->device->createRenderPipeline(pipeInfo);
             REQUIRE(pipeline != nullptr);
@@ -1273,36 +1755,45 @@ TEST_CASE("RenderCommandEncoder — Color write mask", "[api][rendering][writema
             // UBO + DS
             snap::rhi::BufferCreateInfo ubInfo{};
             ubInfo.bufferUsage = snap::rhi::BufferUsage::UniformBuffer;
-            ubInfo.memoryProperties = snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+            ubInfo.memoryProperties =
+                snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
             ubInfo.size = 16;
             auto ubo = ctx->device->createBuffer(ubInfo);
-            { float d[] = {1,1,1,1}; auto* m = ubo->map(snap::rhi::MemoryAccess::Write,0,16); std::memcpy(m,d,16); ubo->unmap(); }
+            {
+                float d[] = {1, 1, 1, 1};
+                auto* m = ubo->map(snap::rhi::MemoryAccess::Write, 0, 16);
+                std::memcpy(m, d, 16);
+                ubo->unmap();
+            }
 
             snap::rhi::DescriptorPoolCreateInfo poolInfo{};
             poolInfo.maxSets = 1;
             poolInfo.descriptorCount[static_cast<size_t>(snap::rhi::DescriptorType::UniformBuffer)] = 1;
             auto pool = ctx->device->createDescriptorPool(poolInfo);
-            snap::rhi::DescriptorSetCreateInfo dsci{}; dsci.descriptorPool = pool.get(); dsci.descriptorSetLayout = dsLayout.get();
+            snap::rhi::DescriptorSetCreateInfo dsci{};
+            dsci.descriptorPool = pool.get();
+            dsci.descriptorSetLayout = dsLayout.get();
             auto ds = ctx->device->createDescriptorSet(dsci);
             ds->bindUniformBuffer(0, ubo.get());
 
             // Full-screen white quad
             snap::rhi::BufferCreateInfo vbInfo{};
             vbInfo.bufferUsage = snap::rhi::BufferUsage::VertexBuffer;
-            vbInfo.memoryProperties = snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
+            vbInfo.memoryProperties =
+                snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
             vbInfo.size = 6 * 24;
             auto vb = ctx->device->createBuffer(vbInfo);
             {
                 float v[] = {
-                    -1,-1, 1,1,1,1,  1,-1, 1,1,1,1,  1,1, 1,1,1,1,
-                    -1,-1, 1,1,1,1,  1,1, 1,1,1,1,  -1,1, 1,1,1,1,
+                    -1, -1, 1, 1, 1, 1, 1, -1, 1, 1, 1, 1, 1,  1, 1, 1, 1, 1,
+                    -1, -1, 1, 1, 1, 1, 1, 1,  1, 1, 1, 1, -1, 1, 1, 1, 1, 1,
                 };
                 auto* m = vb->map(snap::rhi::MemoryAccess::Write, 0, sizeof(v));
                 std::memcpy(m, v, sizeof(v));
                 vb->unmap();
             }
 
-            auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
             auto* enc = cmdBuf->getRenderCommandEncoder();
 
             snap::rhi::RenderPassBeginInfo rpBegin{};
@@ -1315,16 +1806,15 @@ TEST_CASE("RenderCommandEncoder — Color write mask", "[api][rendering][writema
             enc->beginEncoding(rpBegin);
             enc->setViewport({0, 0, 64, 64, 0.0f, 1.0f});
             enc->bindRenderPipeline(pipeline.get());
-            enc->bindVertexBuffer(0, vb.get(), 0);
-            enc->bindDescriptorSet(0, ds.get(), {});
-            enc->draw(6, 0, 1);
+            enc->bindVertexBuffer(0, pipelineLayout.get(), vb.get(), 0);
+            enc->bindDescriptorSet(0, pipelineLayout.get(), ds.get(), {});
+            enc->draw(6, 0, 1, 0);
             enc->endEncoding();
 
-            ctx->commandQueue->submitCommandBuffer(
-                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
-            auto pixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, renderTarget.get(), 64, 64);
+            auto pixels =
+                test_harness::readbackTexture(ctx->device.get(), ctx->commandPool.get(), renderTarget.get(), 64, 64);
             REQUIRE(pixels.size() == 64u * 64u);
 
             // The white quad was drawn but only R channel was written.
@@ -1347,17 +1837,19 @@ TEST_CASE("RenderCommandEncoder — Color write mask", "[api][rendering][writema
 TEST_CASE("RenderCommandEncoder — MSAA rendering", "[api][rendering][msaa]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
-
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         // Check that 4× MSAA is supported for RGBA8 as a framebuffer attachment
         const auto& caps = ctx->device->getCapabilities();
         const auto formatIdx = static_cast<uint32_t>(snap::rhi::PixelFormat::R8G8B8A8Unorm);
-        if (caps.formatProperties[formatIdx].framebufferSampleCounts < snap::rhi::SampleCount::Count4) continue;
+        if (caps.formatProperties[formatIdx].framebufferSampleCounts < snap::rhi::SampleCount::Count4)
+            continue;
 
         auto shaders = test_harness::createPassthroughShaders(ctx->device.get());
-        if (!shaders) continue;
+        if (!shaders)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             // DS layout + pipeline layout
@@ -1375,20 +1867,26 @@ TEST_CASE("RenderCommandEncoder — MSAA rendering", "[api][rendering][msaa]") {
 
             // Render pass with MSAA resolve
             snap::rhi::RenderPassCreateInfo rpInfo{};
+            rpInfo.attachments.resize(2);
             rpInfo.attachments[0].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             rpInfo.attachments[0].samples = snap::rhi::SampleCount::Count4;
             rpInfo.attachments[0].loadOp = snap::rhi::AttachmentLoadOp::Clear;
             rpInfo.attachments[0].storeOp = snap::rhi::AttachmentStoreOp::DontCare;
+            rpInfo.attachments[0].initialLayout = snap::rhi::TextureLayout::Undefined;
+            rpInfo.attachments[0].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
             rpInfo.attachments[1].format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             rpInfo.attachments[1].samples = snap::rhi::SampleCount::Count1;
             rpInfo.attachments[1].loadOp = snap::rhi::AttachmentLoadOp::DontCare;
             rpInfo.attachments[1].storeOp = snap::rhi::AttachmentStoreOp::Store;
-            rpInfo.attachmentCount = 2;
-            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0};
-            rpInfo.subpasses[0].resolveAttachments[0] = {.attachment = 1};
-            rpInfo.subpasses[0].colorAttachmentCount = 1;
-            rpInfo.subpasses[0].resolveAttachmentCount = 1;
-            rpInfo.subpassCount = 1;
+            rpInfo.attachments[1].initialLayout = snap::rhi::TextureLayout::Undefined;
+            rpInfo.attachments[1].finalLayout = snap::rhi::TextureLayout::ColorAttachmentOptimal;
+            rpInfo.subpasses.resize(1);
+            rpInfo.subpasses[0].colorAttachments.resize(1);
+            rpInfo.subpasses[0].resolveAttachments.resize(1);
+            rpInfo.subpasses[0].colorAttachments[0] = {.attachment = 0,
+                                                       .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
+            rpInfo.subpasses[0].resolveAttachments[0] = {.attachment = 1,
+                                                         .layout = snap::rhi::TextureLayout::ColorAttachmentOptimal};
             auto renderPass = ctx->device->createRenderPass(rpInfo);
             REQUIRE(renderPass != nullptr);
 
@@ -1408,8 +1906,7 @@ TEST_CASE("RenderCommandEncoder — MSAA rendering", "[api][rendering][msaa]") {
             resolveTexInfo.format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
             resolveTexInfo.textureType = snap::rhi::TextureType::Texture2D;
             resolveTexInfo.textureUsage = snap::rhi::TextureUsage::ColorAttachment |
-                                          snap::rhi::TextureUsage::TransferSrc |
-                                          snap::rhi::TextureUsage::Sampled;
+                                          snap::rhi::TextureUsage::TransferSrc | snap::rhi::TextureUsage::Sampled;
             resolveTexInfo.sampleCount = snap::rhi::SampleCount::Count1;
             resolveTexInfo.mipLevels = 1;
             resolveTexInfo.size = {64, 64, 1};
@@ -1432,19 +1929,19 @@ TEST_CASE("RenderCommandEncoder — MSAA rendering", "[api][rendering][msaa]") {
             pipeInfo.renderPass = renderPass.get();
             pipeInfo.subpass = 0;
             pipeInfo.multisampleState.samples = snap::rhi::SampleCount::Count4;
-            pipeInfo.vertexInputState.attributesCount = 2;
+            pipeInfo.vertexInputState.attributeDescription.resize(2);
             pipeInfo.vertexInputState.attributeDescription[0] = {
                 .location = 0, .binding = 0, .offset = 0, .format = snap::rhi::VertexAttributeFormat::Float2};
             pipeInfo.vertexInputState.attributeDescription[1] = {
                 .location = 1, .binding = 0, .offset = 8, .format = snap::rhi::VertexAttributeFormat::Float4};
-            pipeInfo.vertexInputState.bindingsCount = 1;
+            pipeInfo.vertexInputState.bindingDescription.resize(1);
             pipeInfo.vertexInputState.bindingDescription[0] = {.binding = 0, .stride = 24};
             pipeInfo.rasterizationState.rasterizationEnabled = true;
             pipeInfo.rasterizationState.cullMode = snap::rhi::CullMode::None;
-            pipeInfo.colorBlendState.colorAttachmentsCount = 1;
+            pipeInfo.colorBlendState.colorAttachmentsBlendState.resize(1);
             pipeInfo.colorBlendState.colorAttachmentsBlendState[0].colorWriteMask = snap::rhi::ColorMask::All;
-            if (shaders->glPipelineInfo) pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
-            if (shaders->mtlRenderPipelineInfo) pipeInfo.mtlRenderPipelineInfo = shaders->mtlRenderPipelineInfo;
+            if (shaders->glPipelineInfo)
+                pipeInfo.glRenderPipelineInfo = shaders->glPipelineInfo;
             auto pipeline = ctx->device->createRenderPipeline(pipeInfo);
             REQUIRE(pipeline != nullptr);
 
@@ -1457,9 +1954,24 @@ TEST_CASE("RenderCommandEncoder — MSAA rendering", "[api][rendering][msaa]") {
             auto vertexBuffer = ctx->device->createBuffer(vbInfo);
             {
                 float verts[] = {
-                    0.0f,  0.5f,  1.0f, 0.0f, 0.0f, 1.0f,
-                   -0.5f, -0.5f,  0.0f, 1.0f, 0.0f, 1.0f,
-                    0.5f, -0.5f,  0.0f, 0.0f, 1.0f, 1.0f,
+                    0.0f,
+                    0.5f,
+                    1.0f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    -0.5f,
+                    -0.5f,
+                    0.0f,
+                    1.0f,
+                    0.0f,
+                    1.0f,
+                    0.5f,
+                    -0.5f,
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    1.0f,
                 };
                 auto* m = vertexBuffer->map(snap::rhi::MemoryAccess::Write, 0, sizeof(verts));
                 std::memcpy(m, verts, sizeof(verts));
@@ -1473,7 +1985,12 @@ TEST_CASE("RenderCommandEncoder — MSAA rendering", "[api][rendering][msaa]") {
                 snap::rhi::MemoryProperties::HostVisible | snap::rhi::MemoryProperties::HostCoherent;
             ubInfo.size = 16;
             auto ubo = ctx->device->createBuffer(ubInfo);
-            { float d[] = {1,1,1,1}; auto* m = ubo->map(snap::rhi::MemoryAccess::Write,0,16); std::memcpy(m,d,16); ubo->unmap(); }
+            {
+                float d[] = {1, 1, 1, 1};
+                auto* m = ubo->map(snap::rhi::MemoryAccess::Write, 0, 16);
+                std::memcpy(m, d, 16);
+                ubo->unmap();
+            }
 
             snap::rhi::DescriptorPoolCreateInfo poolInfo{};
             poolInfo.maxSets = 1;
@@ -1486,7 +2003,7 @@ TEST_CASE("RenderCommandEncoder — MSAA rendering", "[api][rendering][msaa]") {
             ds->bindUniformBuffer(0, ubo.get());
 
             // Draw
-            auto cmdBuf = ctx->device->createCommandBuffer({.commandQueue = ctx->commandQueue});
+            auto cmdBuf = ctx->device->createCommandBuffer({.commandPool = ctx->commandPool.get()});
             auto* enc = cmdBuf->getRenderCommandEncoder();
 
             snap::rhi::RenderPassBeginInfo rpBegin{};
@@ -1500,23 +2017,21 @@ TEST_CASE("RenderCommandEncoder — MSAA rendering", "[api][rendering][msaa]") {
             enc->beginEncoding(rpBegin);
             enc->setViewport({0, 0, 64, 64, 0, 1});
             enc->bindRenderPipeline(pipeline.get());
-            enc->bindVertexBuffer(0, vertexBuffer.get(), 0);
-            enc->bindDescriptorSet(0, ds.get(), {});
-            enc->draw(3, 0, 1);
+            enc->bindVertexBuffer(0, pipelineLayout.get(), vertexBuffer.get(), 0);
+            enc->bindDescriptorSet(0, pipelineLayout.get(), ds.get(), {});
+            enc->draw(3, 0, 1, 0);
             enc->endEncoding();
 
-            ctx->commandQueue->submitCommandBuffer(
-                cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
+            ctx->commandQueue->submitCommandBuffer(cmdBuf.get(), snap::rhi::CommandBufferWaitType::WaitUntilCompleted);
 
             // Readback the resolved (single-sample) target
-            auto pixels = test_harness::readbackTexture(
-                ctx->device.get(), ctx->commandQueue, resolveTarget.get(), 64, 64);
+            auto pixels =
+                test_harness::readbackTexture(ctx->device.get(), ctx->commandPool.get(), resolveTarget.get(), 64, 64);
             REQUIRE(pixels.size() == 64u * 64u);
 
             // Corner should be clear color
             test_harness::Pixel black{0, 0, 0, 255};
-            CHECK(test_harness::pixelApproxEqual(
-                test_harness::getPixel(pixels, 64, 0, 0), black, 5));
+            CHECK(test_harness::pixelApproxEqual(test_harness::getPixel(pixels, 64, 0, 0), black, 5));
 
             // Triangle must have produced non-black pixels
             CHECK(test_harness::hasNonBlackPixel(pixels));

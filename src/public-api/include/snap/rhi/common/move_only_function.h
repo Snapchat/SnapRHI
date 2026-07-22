@@ -17,7 +17,7 @@ template<typename Signature>
 class move_only_function;
 
 // Macro to generate specializations for cv/ref/noexcept qualifiers.
-#define GENERATE_MOF_SPECIALIZATION(CONST_QUAL, REF_QUAL, NOEXCEPT_QUAL)                                               \
+#define GENERATE_MOF_SPECIALIZATION(CONST_QUAL, REF_QUAL, NOEXCEPT_QUAL, IS_NOEXCEPT, IS_RVALUE)                       \
     template<typename R, typename... Args>                                                                             \
     class move_only_function<R(Args...) CONST_QUAL REF_QUAL NOEXCEPT_QUAL> {                                           \
     public:                                                                                                            \
@@ -27,13 +27,13 @@ class move_only_function;
         move_only_function(std::nullptr_t) noexcept {}                                                                 \
                                                                                                                        \
         move_only_function(move_only_function&& other) noexcept {                                                      \
-            swap(other);                                                                                               \
+            move_from(std::move(other));                                                                               \
         }                                                                                                              \
                                                                                                                        \
         move_only_function& operator=(move_only_function&& other) noexcept {                                           \
             if (this != &other) {                                                                                      \
                 reset();                                                                                               \
-                swap(other);                                                                                           \
+                move_from(std::move(other));                                                                           \
             }                                                                                                          \
             return *this;                                                                                              \
         }                                                                                                              \
@@ -41,15 +41,22 @@ class move_only_function;
         move_only_function(const move_only_function&) = delete;                                                        \
         move_only_function& operator=(const move_only_function&) = delete;                                             \
                                                                                                                        \
-        ~move_only_function() {                                                                                        \
+        ~move_only_function() noexcept {                                                                               \
             reset();                                                                                                   \
+        }                                                                                                              \
+                                                                                                                       \
+        move_only_function& operator=(std::nullptr_t) noexcept {                                                       \
+            reset();                                                                                                   \
+            return *this;                                                                                              \
         }                                                                                                              \
                                                                                                                        \
         template<typename F,                                                                                           \
                  typename DecayF = std::decay_t<F>,                                                                    \
-                 typename = std::enable_if_t<!std::is_same_v<DecayF, move_only_function>>>                             \
+                 typename InvokeF = std::conditional_t<IS_RVALUE, DecayF CONST_QUAL&&, DecayF CONST_QUAL&>,            \
+                 typename = std::enable_if_t<!std::is_same_v<DecayF, move_only_function> &&                            \
+                                             std::is_invocable_r_v<R, InvokeF, Args...> &&                             \
+                                             (!IS_NOEXCEPT || std::is_nothrow_invocable_r_v<R, InvokeF, Args...>)>>    \
         move_only_function(F&& f) {                                                                                    \
-            static_assert(std::is_invocable_r_v<R, DecayF CONST_QUAL REF_QUAL, Args...>, "Signature mismatch");        \
             if constexpr (std::is_pointer_v<DecayF> || std::is_member_pointer_v<DecayF>) {                             \
                 if (f == nullptr)                                                                                      \
                     return;                                                                                            \
@@ -57,7 +64,12 @@ class move_only_function;
             initialize(std::forward<F>(f));                                                                            \
         }                                                                                                              \
                                                                                                                        \
-        template<typename F, typename = std::enable_if_t<!std::is_same_v<std::decay_t<F>, move_only_function>>>        \
+        template<typename F,                                                                                           \
+                 typename DecayF = std::decay_t<F>,                                                                    \
+                 typename InvokeF = std::conditional_t<IS_RVALUE, DecayF CONST_QUAL&&, DecayF CONST_QUAL&>,            \
+                 typename = std::enable_if_t<!std::is_same_v<DecayF, move_only_function> &&                            \
+                                             std::is_invocable_r_v<R, InvokeF, Args...> &&                             \
+                                             (!IS_NOEXCEPT || std::is_nothrow_invocable_r_v<R, InvokeF, Args...>)>>    \
         move_only_function& operator=(F&& f) {                                                                         \
             move_only_function(std::forward<F>(f)).swap(*this);                                                        \
             return *this;                                                                                              \
@@ -73,15 +85,13 @@ class move_only_function;
         }                                                                                                              \
                                                                                                                        \
         void swap(move_only_function& other) noexcept {                                                                \
-            std::swap(vtable_, other.vtable_);                                                                         \
-            std::swap(storage_, other.storage_);                                                                       \
-            /* Note: If using SBO, we technically need to move-construct the buffer content, */                        \
-            /* but for a simple swap, simply swapping bytes works if we assume relocatable types */                    \
-            /* OR we stick to the slightly more complex move logic. For full correctness with */                       \
-            /* non-trivially relocatable types, use the proper move op: */                                             \
-            /* In a true simplification, we often rely on the move ctor/assign doing the work */                       \
-            /* so 'swap' here might need the manual vtable move logic if we want to be strict. */                      \
-            /* To keep this simple, I'll revert to the standard vtable-based move logic below. */                      \
+            if (this == &other)                                                                                        \
+                return;                                                                                                \
+            /* Relocate through the vtable's move op so non-trivially-relocatable SBO callables */                     \
+            /* have their move ctors/dtors run, rather than blindly byte-swapping storage. */                          \
+            move_only_function tmp(std::move(other));                                                                  \
+            other = std::move(*this);                                                                                  \
+            *this = std::move(tmp);                                                                                    \
         }                                                                                                              \
                                                                                                                        \
     private:                                                                                                           \
@@ -93,7 +103,6 @@ class move_only_function;
                                                                                                                        \
         const VTable* vtable_ = nullptr;                                                                               \
         alignas(SBO_ALIGN) std::byte storage_[SBO_SIZE];                                                               \
-        void* large_ptr_ = nullptr; /* Helper for large objects overlaying storage */                                  \
                                                                                                                        \
         /* Check SBO */                                                                                                \
         template<typename T>                                                                                           \
@@ -124,9 +133,19 @@ class move_only_function;
         template<typename T>                                                                                           \
         static R invoke_impl(std::byte* ptr, Args&&... args) NOEXCEPT_QUAL {                                           \
             if constexpr (fits_in_sbo<T>) {                                                                            \
-                return std::invoke(*reinterpret_cast<T CONST_QUAL*>(ptr), std::forward<Args>(args)...);                \
+                auto& callable = *reinterpret_cast<T CONST_QUAL*>(ptr);                                                \
+                if constexpr (IS_RVALUE) {                                                                             \
+                    return std::invoke(std::move(callable), std::forward<Args>(args)...);                              \
+                } else {                                                                                               \
+                    return std::invoke(callable, std::forward<Args>(args)...);                                         \
+                }                                                                                                      \
             } else {                                                                                                   \
-                return std::invoke(**reinterpret_cast<T CONST_QUAL**>(ptr), std::forward<Args>(args)...);              \
+                auto& callable = static_cast<T CONST_QUAL&>(**reinterpret_cast<T**>(ptr));                             \
+                if constexpr (IS_RVALUE) {                                                                             \
+                    return std::invoke(std::move(callable), std::forward<Args>(args)...);                              \
+                } else {                                                                                               \
+                    return std::invoke(callable, std::forward<Args>(args)...);                                         \
+                }                                                                                                      \
             }                                                                                                          \
         }                                                                                                              \
                                                                                                                        \
@@ -143,39 +162,42 @@ class move_only_function;
             vtable_ = &vt;                                                                                             \
         }                                                                                                              \
                                                                                                                        \
-        void reset() {                                                                                                 \
+        void reset() noexcept {                                                                                        \
             if (vtable_) {                                                                                             \
                 vtable_->destroy(&storage_[0]);                                                                        \
                 vtable_ = nullptr;                                                                                     \
             }                                                                                                          \
         }                                                                                                              \
                                                                                                                        \
-        /* Custom swap to handle SBO correctly */                                                                      \
+        /* Relocate other's callable into *this (which must be empty), leaving other empty. */                         \
+        void move_from(move_only_function&& other) noexcept {                                                          \
+            if (other.vtable_) {                                                                                       \
+                other.vtable_->move(&storage_[0], &other.storage_[0]);                                                 \
+                vtable_ = other.vtable_;                                                                               \
+                other.vtable_ = nullptr;                                                                               \
+            }                                                                                                          \
+        }                                                                                                              \
+                                                                                                                       \
         friend void swap(move_only_function& lhs, move_only_function& rhs) noexcept {                                  \
-            if (&lhs == &rhs)                                                                                          \
-                return;                                                                                                \
-            /* We can't just memcpy storage if types are active. Use move semantics. */                                \
-            move_only_function tmp(std::move(lhs));                                                                    \
-            lhs = std::move(rhs);                                                                                      \
-            rhs = std::move(tmp);                                                                                      \
+            lhs.swap(rhs);                                                                                             \
         }                                                                                                              \
     };
 
 // Generate specializations
-GENERATE_MOF_SPECIALIZATION(, , )
-GENERATE_MOF_SPECIALIZATION(const, , )
-GENERATE_MOF_SPECIALIZATION(, , noexcept)
-GENERATE_MOF_SPECIALIZATION(const, , noexcept)
+GENERATE_MOF_SPECIALIZATION(, , , false, false)
+GENERATE_MOF_SPECIALIZATION(const, , , false, false)
+GENERATE_MOF_SPECIALIZATION(, , noexcept, true, false)
+GENERATE_MOF_SPECIALIZATION(const, , noexcept, true, false)
 
-GENERATE_MOF_SPECIALIZATION(, &, )
-GENERATE_MOF_SPECIALIZATION(const, &, )
-GENERATE_MOF_SPECIALIZATION(, &, noexcept)
-GENERATE_MOF_SPECIALIZATION(const, &, noexcept)
+GENERATE_MOF_SPECIALIZATION(, &, , false, false)
+GENERATE_MOF_SPECIALIZATION(const, &, , false, false)
+GENERATE_MOF_SPECIALIZATION(, &, noexcept, true, false)
+GENERATE_MOF_SPECIALIZATION(const, &, noexcept, true, false)
 
-GENERATE_MOF_SPECIALIZATION(, &&, )
-GENERATE_MOF_SPECIALIZATION(const, &&, )
-GENERATE_MOF_SPECIALIZATION(, &&, noexcept)
-GENERATE_MOF_SPECIALIZATION(const, &&, noexcept)
+GENERATE_MOF_SPECIALIZATION(, &&, , false, true)
+GENERATE_MOF_SPECIALIZATION(const, &&, , false, true)
+GENERATE_MOF_SPECIALIZATION(, &&, noexcept, true, true)
+GENERATE_MOF_SPECIALIZATION(const, &&, noexcept, true, true)
 
 #undef GENERATE_MOF_SPECIALIZATION
 

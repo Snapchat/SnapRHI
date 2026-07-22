@@ -16,6 +16,8 @@
 #include "snap/rhi/common/Throw.h"
 #include <snap/rhi/common/Scope.h>
 
+#include <limits>
+
 namespace {
 void copyTexturesSubData(snap::rhi::backend::opengl::Device* device,
                          const snap::rhi::backend::opengl::CopyTextureToTextureCmd& cmd,
@@ -208,7 +210,7 @@ void copyTexturesSubImage(snap::rhi::backend::opengl::Device* device,
             SNAP_RHI_ON_SCOPE_EXIT {
                 gl.bindTexture(dstTexture->getTarget(), snap::rhi::backend::opengl::TextureId::Null, dc);
             };
-            if (layer > 1 || copyInfo.dstOffset.z > 0) {
+            if (layerCount > 1 || copyInfo.dstOffset.z > 0) {
                 gl.copyTexSubImage3D(dstTexture->getTarget(),
                                      copyInfo.dstSubresource.mipLevel, // perform copy operation
                                      copyInfo.dstOffset.x,
@@ -338,7 +340,8 @@ void copyWithPBO(snap::rhi::backend::opengl::Device* device,
 void copy(snap::rhi::backend::opengl::Device* device,
           const snap::rhi::backend::opengl::CopyTextureToBufferCmd& cmd,
           snap::rhi::backend::opengl::DeviceContext* dc,
-          const snap::rhi::backend::common::ValidationLayer& validationLayer) {
+          const snap::rhi::backend::common::ValidationLayer& validationLayer,
+          std::vector<uint8_t>& readbackScratch) {
     SNAP_RHI_DECLARE_CUSTOM_PROFILING_LABEL(device, "[copy][CopyTextureToBufferCmd]");
     assert(dc);
 
@@ -366,7 +369,12 @@ void copy(snap::rhi::backend::opengl::Device* device,
         std::span<const snap::rhi::BufferTextureCopy>(cmd.infos.data(), cmd.infoCount),
         textureInfo,
         gl.getFeatures().isCustomTexturePackingSupported);
-    std::vector<uint8_t> unpackedReadingData(unpackMemorySize);
+    SNAP_RHI_VALIDATE(validationLayer,
+                      unpackMemorySize <= std::numeric_limits<size_t>::max(),
+                      snap::rhi::ReportLevel::CriticalError,
+                      snap::rhi::ValidationTag::BlitCommandEncoderOp,
+                      "[CopyTextureToBuffer] readback scratch size exceeds the addressable host range");
+    bool readbackScratchReady = false;
 
     if (gl.getFeatures().isPBOSupported) {
         gl.bindBuffer(GL_PIXEL_PACK_BUFFER, 0, dc);
@@ -454,13 +462,17 @@ void copy(snap::rhi::backend::opengl::Device* device,
                               textureFormatInfo.dataType,
                               ptr); // load pixels
             } else {
+                if (!readbackScratchReady) {
+                    readbackScratch.resize(static_cast<size_t>(unpackMemorySize));
+                    readbackScratchReady = true;
+                }
                 gl.readPixels(copyInfo.textureOffset.x,
                               copyInfo.textureOffset.y,
                               copyInfo.textureExtent.width,
                               copyInfo.textureExtent.height,
                               textureFormatInfo.format,
                               textureFormatInfo.dataType,
-                              unpackedReadingData.data()); // load pixels
+                              readbackScratch.data());
 
                 const uint32_t dstBytesPerRow =
                     snap::rhi::bytesPerRow(unpackRowLength, unpackImageHeight, textureInfo.format);
@@ -474,7 +486,7 @@ void copy(snap::rhi::backend::opengl::Device* device,
                     copyInfo.textureExtent.width, copyInfo.textureExtent.height, textureInfo.format);
 
                 auto* dst = ptr;
-                const auto* src = unpackedReadingData.data();
+                const auto* src = readbackScratch.data();
 
                 for (uint32_t y = 0; y < dstHeight; ++y) {
                     std::memcpy(dst, src, srcBytesPerRow);
@@ -603,7 +615,7 @@ void BlitCmdPerformer::copyTextureToBuffer(const snap::rhi::backend::opengl::Cop
     if (glFeatures.isPBOSupported && dstBuffer->getGLBuffer(dc) != GL_NONE) {
         copyWithPBO(device, cmd, dc, validationLayer);
     } else {
-        copy(device, cmd, dc, validationLayer);
+        copy(device, cmd, dc, validationLayer, readbackScratch);
     }
 
     gl.pixelStorei(GL_PACK_ROW_LENGTH, 0);
@@ -635,9 +647,7 @@ void BlitCmdPerformer::copyTexture(const snap::rhi::backend::opengl::CopyTexture
         "[GL][copyTexture] Src texture format should have FormatFeatures::BlitSrc, Dst texture format should have  "
         "FormatFeatures::BlitDst");
 
-    const auto fboPoolOptions = device->getFramebufferPoolOptions();
-    const auto& dcInfo = dc->getCreateInfo();
-    bool isFBOPoolForced = (fboPoolOptions != GLFramebufferPoolOption::None) && (dcInfo.internalResourcesAllowed);
+    bool isFBOPoolForced = dc->getFramebufferPoolSize() != 0;
     auto textureBlitOptions = device->getTextureBlitOptions();
     bool isFBOBlitForced = (textureBlitOptions == snap::rhi::backend::opengl::TextureBlitOptions::BlitFramebuffer);
 
@@ -718,7 +728,5 @@ void BlitCmdPerformer::generateMipmap(const snap::rhi::backend::opengl::Generate
     texture->updateTextureUUID();
 }
 
-void BlitCmdPerformer::reset() {
-    // Blit Encoder doesn't have any internal states, so do nothing
-}
+void BlitCmdPerformer::reset() {}
 } // namespace snap::rhi::backend::opengl

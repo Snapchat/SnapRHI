@@ -11,7 +11,6 @@
 #include "snap/rhi/CommandQueue.hpp"
 
 #include <Metal/Metal.h>
-#include <mutex>
 
 namespace snap::rhi::backend::metal {
 class Device;
@@ -31,10 +30,10 @@ public:
 
     void setDebugLabel(std::string_view label) override;
 
-    void submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphores,
+    void submitCommands(std::span<snap::rhi::Semaphore* const> waitSemaphores,
                         std::span<const snap::rhi::PipelineStageBits> waitDstStageMask,
-                        std::span<snap::rhi::CommandBuffer*> buffers,
-                        std::span<snap::rhi::Semaphore*> signalSemaphores,
+                        std::span<snap::rhi::CommandBuffer* const> buffers,
+                        std::span<snap::rhi::Semaphore* const> signalSemaphores,
                         snap::rhi::CommandBufferWaitType waitType,
                         snap::rhi::Fence* fence) override;
     void waitUntilScheduled() override;
@@ -43,13 +42,12 @@ public:
     const id<MTLCommandQueue>& getMtlCommandQueue() const;
 
 private:
-    void signalQueue(std::span<snap::rhi::Semaphore*> semaphores, CommandBuffer* commandBuffer);
-    void waitQueue(std::span<snap::rhi::Semaphore*> semaphores);
+    void signalQueue(std::span<snap::rhi::Semaphore* const> semaphores, CommandBuffer* commandBuffer);
+    void waitQueue(std::span<snap::rhi::Semaphore* const> semaphores);
     void wait(const snap::rhi::CommandBufferWaitType waitType);
 
     id<MTLCommandQueue> commandQueue = nil;
 
-    std::mutex accessLock;
     id<MTLCommandBuffer> lastSubmitCommandBuffer = nil;
 };
 } // namespace snap::rhi::backend::metal

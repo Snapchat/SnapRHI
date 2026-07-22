@@ -10,8 +10,8 @@ namespace snap::rhi {
 /**
  * @brief Default maximum LOD clamp used by `snap::rhi::SamplerCreateInfo`.
  *
- * This is used when the application does not specify an explicit maximum LOD. Some backends treat very large values as
- * "no clamp" (for example Vulkan may map this to `VK_LOD_CLAMP_NONE`).
+ * This is used when the application does not specify an explicit maximum LOD. It is large enough to exceed the mip
+ * count of any texture, so it effectively disables the upper LOD clamp.
  */
 constexpr float DefaultSamplerLodMax = 1000.0f;
 
@@ -20,11 +20,6 @@ constexpr float DefaultSamplerLodMax = 1000.0f;
  *
  * A sampler describes how textures are sampled: filtering, wrapping/addressing, LOD range and optional features such
  * as anisotropy and comparison sampling.
- *
- * Backend notes:
- * - Vulkan/Metal typically create a native sampler object.
- * - OpenGL may create a sampler object when supported, otherwise equivalent state may be applied via texture
- *   parameters at bind time.
  */
 struct SamplerCreateInfo {
     /// Minification filter (when the texture is minified).
@@ -46,7 +41,7 @@ struct SamplerCreateInfo {
      *
      * If enabled, @ref maxAnisotropy specifies the maximum anisotropy level.
      *
-     * @note Support is backend/device dependent.
+     * @note The maximum supported level is reported via `snap::rhi::Capabilities::maxAnisotropic`.
      */
     bool anisotropyEnable = false;
 
@@ -56,7 +51,8 @@ struct SamplerCreateInfo {
     /**
      * @brief Enables comparison sampling.
      *
-     * This is typically used for shadow map sampling.
+     * This is typically used for shadow map sampling. Support is reported via
+     * `snap::rhi::Capabilities::isSamplerCompareFuncSupported`.
      */
     bool compareEnable = false;
 
@@ -69,9 +65,9 @@ struct SamplerCreateInfo {
     float lodMax = DefaultSamplerLodMax;
 
     /**
-     * @brief Border color used with clamp-to-border addressing modes.
+     * @brief Border color used with `WrapMode::ClampToBorderColor` addressing modes.
      *
-     * Some backends only support a subset of border colors.
+     * Clamp-to-border support is reported via `snap::rhi::Capabilities::isClampToBorderSupported`.
      */
     SamplerBorderColor borderColor = SamplerBorderColor::TransparentBlack;
 
@@ -80,7 +76,7 @@ struct SamplerCreateInfo {
      *
      * When true, texture coordinates are interpreted in texel space rather than normalized [0,1] space.
      *
-     * @note Support is backend/device dependent.
+     * @note Support is reported via `snap::rhi::Capabilities::isSamplerUnnormalizedCoordsSupported`.
      */
     bool unnormalizedCoordinates = false;
 };

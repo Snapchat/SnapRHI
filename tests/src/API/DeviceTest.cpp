@@ -11,13 +11,15 @@
 #include "snap/rhi/Texture.hpp"
 #include <catch2/catch.hpp>
 
-#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() || SNAP_RHI_OS_ANDROID()
+#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() ||                  \
+    SNAP_RHI_OS_ANDROID()
 
 TEST_CASE("Device — Creation and basic queries", "[api][device]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             SECTION("Device is created successfully") {
@@ -42,7 +44,6 @@ TEST_CASE("Device — Creation and basic queries", "[api][device]") {
 
             SECTION("createDeviceContext returns shared_ptr") {
                 snap::rhi::DeviceContextCreateInfo dcInfo{};
-                dcInfo.internalResourcesAllowed = false;
                 auto dc = ctx->device->createDeviceContext(dcInfo);
                 CHECK(dc != nullptr);
             }
@@ -51,12 +52,24 @@ TEST_CASE("Device — Creation and basic queries", "[api][device]") {
                 auto* dc = ctx->device->getMainDeviceContext();
                 {
                     auto guard = ctx->device->setCurrent(dc);
-                    // Context should be current
-                    auto* current = ctx->device->getCurrentDeviceContext();
-                    // On some backends, getCurrentDeviceContext may return the same dc
-                    CHECK(current != nullptr);
+                    CHECK(ctx->device->getCurrentDeviceContext() == dc);
                 }
-                // After guard is destroyed, context may be restored
+            }
+
+            SECTION("setCurrent nullptr temporarily releases and restores the context") {
+                auto* current = ctx->device->getCurrentDeviceContext();
+                REQUIRE(current != nullptr);
+
+                {
+                    auto guard = ctx->device->setCurrent(nullptr);
+                    CHECK(ctx->device->getCurrentDeviceContext() == nullptr);
+                    if (ctx->api == snap::rhi::API::OpenGL) {
+                        CHECK_FALSE(ctx->device->isNativeContextAttached());
+                    }
+                }
+
+                CHECK(ctx->device->getCurrentDeviceContext() == current);
+                CHECK(ctx->device->isNativeContextAttached());
             }
 
             SECTION("getPlatformDeviceString is non-empty") {
@@ -70,7 +83,6 @@ TEST_CASE("Device — Creation and basic queries", "[api][device]") {
             }
 
             SECTION("Per-resource memory reporting") {
-
                 // Texture: 256×256×RGBA8 = at least 262144 bytes
                 snap::rhi::TextureCreateInfo texInfo{};
                 texInfo.format = snap::rhi::PixelFormat::R8G8B8A8Unorm;
@@ -96,14 +108,14 @@ TEST_CASE("Device — Creation and basic queries", "[api][device]") {
                 // Device-wide queries should not crash
                 auto totalGPU = ctx->device->getGPUMemoryUsage();
                 auto totalCPU = ctx->device->getCPUMemoryUsage();
+                CHECK(totalGPU >= texture->getGPUMemoryUsage() + buffer->getGPUMemoryUsage());
                 (void)totalGPU;
                 (void)totalCPU;
             }
 
             SECTION("captureMemorySnapshot reflects live resources") {
-                auto snapshotEmpty = ctx->device->captureMemorySnapshot();
+                const auto snapshotBefore = ctx->device->captureMemorySnapshot();
 
-                // Create a buffer — the snapshot should show at least one more resource
                 snap::rhi::BufferCreateInfo bufInfo{};
                 bufInfo.bufferUsage = snap::rhi::BufferUsage::VertexBuffer;
                 bufInfo.memoryProperties =
@@ -112,10 +124,14 @@ TEST_CASE("Device — Creation and basic queries", "[api][device]") {
                 auto buffer = ctx->device->createBuffer(bufInfo);
                 REQUIRE(buffer != nullptr);
 
-                auto snapshotAfter = ctx->device->captureMemorySnapshot();
-                // At minimum, one more resource must be tracked
-                CHECK(snapshotAfter.cpu.totalResourceCount + snapshotAfter.gpu.totalResourceCount >=
-                      snapshotEmpty.cpu.totalResourceCount + snapshotEmpty.gpu.totalResourceCount);
+                const auto snapshotWhileLive = ctx->device->captureMemorySnapshot();
+                CHECK(snapshotWhileLive.cpu.totalResourceCount == snapshotBefore.cpu.totalResourceCount + 1);
+                CHECK(snapshotWhileLive.gpu.totalResourceCount == snapshotBefore.gpu.totalResourceCount + 1);
+
+                buffer.reset();
+                const auto snapshotAfterDestruction = ctx->device->captureMemorySnapshot();
+                CHECK(snapshotAfterDestruction.cpu.totalResourceCount == snapshotBefore.cpu.totalResourceCount);
+                CHECK(snapshotAfterDestruction.gpu.totalResourceCount == snapshotBefore.gpu.totalResourceCount);
             }
 
             SECTION("waitForTrackedSubmissions does not crash") {
@@ -140,7 +156,8 @@ TEST_CASE("Device — Debug messenger", "[api][device]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             snap::rhi::DebugMessengerCreateInfo messengerInfo{};

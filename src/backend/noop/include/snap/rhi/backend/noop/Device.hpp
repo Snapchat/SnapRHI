@@ -13,12 +13,14 @@ namespace snap::rhi::backend::noop {
 class Device final : public snap::rhi::backend::common::DeviceContextless {
 public:
     explicit Device(const snap::rhi::backend::noop::DeviceCreateInfo& info);
-    ~Device() noexcept(false) override = default;
+    ~Device() noexcept override = default;
 
     snap::rhi::CommandQueue* getCommandQueue(const uint32_t queueFamilyIndex, const uint32_t queueIndex) override;
 
     std::shared_ptr<snap::rhi::CommandBuffer> createCommandBuffer(
         const snap::rhi::CommandBufferCreateInfo& info) override;
+
+    std::shared_ptr<snap::rhi::CommandPool> createCommandPool(const snap::rhi::CommandPoolCreateInfo& info) override;
 
     std::shared_ptr<snap::rhi::Sampler> createSampler(const snap::rhi::SamplerCreateInfo& info) override;
 

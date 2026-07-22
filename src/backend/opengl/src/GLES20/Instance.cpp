@@ -503,6 +503,7 @@ snap::rhi::backend::opengl::Features Instance::buildFeatures(gl::APIVersion real
     features.isTexture3DSupported = false;    // GL_OES_texture_3D
     features.isTextureArraySupported = false; // GL_EXT_texture_array
     features.isInstancingSupported = false;
+    features.isIndirectDrawSupported = false; // indirect draws require GLES 3.1+
     features.isDepthCubemapSupported =
         snap::rhi::backend::opengl::isExtensionSupported(glExtensionsList, "GL_OES_depth_texture_cube_map");
     features.isPrimitiveRestartIndexSupported = false;
@@ -512,8 +513,12 @@ snap::rhi::backend::opengl::Features Instance::buildFeatures(gl::APIVersion real
     features.isOcclusionQuerySupported =
         snap::rhi::backend::opengl::isExtensionSupported(glExtensionsList, "GL_EXT_occlusion_query_boolean");
     // EXT_disjoint_timer_query with doc https://registry.khronos.org/OpenGL/extensions/EXT/EXT_disjoint_timer_query.txt
+#if SNAP_RHI_OS_IOS()
+    features.isDisjointQuerySupported = false;
+#else  // SNAP_RHI_OS_IOS()
     features.isDisjointQuerySupported =
         snap::rhi::backend::opengl::isExtensionSupported(glExtensionsList, "GL_EXT_disjoint_timer_query");
+#endif // SNAP_RHI_OS_IOS()
     // comes with disjoint queries
     // this is notably not the case in non-ES GL
     features.isTimerQuerySupported = features.isDisjointQuerySupported;
@@ -708,6 +713,14 @@ void Instance::drawElementsInstanced(
     snap::rhi::common::throwException("OpenGL ES 2.0 doesn't supported instancing");
 }
 
+void Instance::drawArraysIndirect(GLenum mode, const void* indirect) {
+    snap::rhi::common::throwException("OpenGL ES 2.0 doesn't support indirect draws");
+}
+
+void Instance::drawElementsIndirect(GLenum mode, GLenum type, const void* indirect) {
+    snap::rhi::common::throwException("OpenGL ES 2.0 doesn't support indirect draws");
+}
+
 void Instance::vertexAttribDivisor(GLuint index, GLuint divisor) {
     if (divisor != 0) {
         snap::rhi::common::throwException("OpenGL ES 2.0 doesn't supported instancing");
@@ -782,7 +795,12 @@ GLuint Instance::getProgramResourceIndex(GLuint program, GLenum programInterface
 }
 
 void Instance::memoryBarrierByRegion(GLbitfield barriers) {
-    snap::rhi::common::throwException("[GLES20] memoryBarrierByRegion doesn't supported");
+    // Legacy GLES 2.0 has no glMemoryBarrier{,ByRegion} entry point — driver handles synchronization
+    // implicitly. Treat as a no-op so cross-API pipelineBarrier helpers work uniformly.
+}
+
+void Instance::memoryBarrier(GLbitfield barriers) {
+    // See memoryBarrierByRegion above — no-op on GLES 2.0.
 }
 
 void Instance::flushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length) {

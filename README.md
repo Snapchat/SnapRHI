@@ -10,7 +10,9 @@
 
 **SnapRHI** is a cross-platform, low-level graphics abstraction layer — one API, multiple backends, many targets.
 
-It provides a unified interface for modern rendering APIs (Metal, Vulkan, OpenGL/ES), enabling portable, high-performance graphics code. The API design mirrors Vulkan/Metal semantics, giving engine authors explicit control over synchronization, resource lifetimes, and memory management.
+It provides a unified interface for modern rendering APIs (Metal, Vulkan, OpenGL/ES), enabling portable,
+high-performance graphics code. Its own backend-neutral semantics give engine authors explicit control over
+synchronization, resource lifetimes, and memory management.
 
 ## Backend Support
 
@@ -74,12 +76,12 @@ in Release builds.
 
 | Design Decision | Impact |
 |-----------------|--------|
-| **No hot-path heap allocations** | Command recording, descriptor binding, and draw calls use pre-sized arenas, pooled objects, and sub-allocators |
-| **Compile-switchable validation** | All 30+ validation checks use `if constexpr` and are dead-code-eliminated in Release — not branched over, but absent from the binary |
+| **Allocation-controlled hot paths** | Fixed API limits use inline storage; command buffers pre-reserve retention storage; larger variable workloads grow only when their retained capacity is exceeded |
+| **Compile-switchable validation** | Tag-gated checks use `if constexpr` and disappear when disabled; only unrecoverable invariant reporting remains compiled |
 | **Aggressive resource pooling** | Fences, command buffers, command pools, framebuffers, and descriptor memory are recycled — not created/destroyed per frame |
 | **OpenGL state cache** | Comprehensive CPU-side state tracking eliminates redundant `gl*` calls without costly `glGet*` queries |
 | **`final` backend classes** | All backend implementations are marked `final`, enabling the compiler to devirtualize in single-backend builds |
-| **Two retention modes** | Opt out of automatic `shared_ptr` bookkeeping with `UnretainedResources` for zero-overhead submission |
+| **Two retention modes** | Opt out of automatic `shared_ptr` bookkeeping with `UnretainedResources`; recording then pays only a mode check per tracked resource |
 
 > **Deep dive:** [docs/performance.md](docs/performance.md) — overhead budget per
 > operation, per-backend optimization details, validation cost model, and

@@ -44,7 +44,6 @@
         #define SNAP_RHI_CONFIG_COMPILER_MSVC() 1
 
         #if (_MSC_VER < 1920) // MSVC 2017 does not support __forceinline on lambda
-            // TODO(fedir.poliakov): Fix MSVC 2019 once it supports forceinline on lambda
             #define SNAP_RHI_CONFIG_MSVC_BEFORE_1920() 1
         #else
             #define SNAP_RHI_CONFIG_MSVC_BEFORE_1920() 0

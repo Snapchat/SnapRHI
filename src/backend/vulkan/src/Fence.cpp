@@ -28,7 +28,9 @@ Fence::Fence(Device* device, const snap::rhi::FenceCreateInfo& info)
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Fence] Cannot create VkFence");
+                      "[Vulkan::Fence] Cannot create VkFence (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
 }
 
 snap::rhi::FenceStatus Fence::getStatus(uint64_t generationID) {
@@ -51,7 +53,9 @@ snap::rhi::FenceStatus Fence::getStatus(uint64_t generationID) {
             SNAP_RHI_REPORT(validationLayer,
                             snap::rhi::ReportLevel::CriticalError,
                             snap::rhi::ValidationTag::FenceOp,
-                            "[Vulkan::Fence] Cannot get VkFence status");
+                            "[Vulkan::Fence] Cannot get VkFence status (VkResult=%d, %s)",
+                            static_cast<int>(result),
+                            vkResultToString(result));
             return snap::rhi::FenceStatus::Error;
         }
     }
@@ -72,7 +76,9 @@ void Fence::waitForComplete() {
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::FenceOp,
-                      "[Vulkan::Fence] Cannot wait for VkFence to complete");
+                      "[Vulkan::Fence] Cannot wait for VkFence to complete (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
 }
 
 void Fence::reset() {
@@ -84,7 +90,9 @@ void Fence::reset() {
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::FenceOp,
-                      "[Vulkan::Fence] Cannot reset VkFence");
+                      "[Vulkan::Fence] Cannot reset VkFence (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
     snap::rhi::Fence::reset();
 }
 
@@ -100,12 +108,11 @@ std::unique_ptr<snap::rhi::PlatformSyncHandle> Fence::exportPlatformSyncHandle()
         return std::make_unique<snap::rhi::backend::common::PlatformSyncHandle>(sharedFence);
     }
 
-    const VkFenceGetFdInfoKHR getFdInfo{
-        .sType = VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR,
-        .pNext = nullptr,
-        .fence = fence,
-        .handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
-    };
+    VkFenceGetFdInfoKHR getFdInfo{};
+    getFdInfo.sType = VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR;
+    getFdInfo.pNext = nullptr;
+    getFdInfo.fence = fence;
+    getFdInfo.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
 
     int fenceFd = -1;
     VkResult result = vkGetFenceFdKHR(this->vkDevice, &getFdInfo, &fenceFd);
@@ -130,7 +137,7 @@ Fence::~Fence() {
 void Fence::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    setVkObjectDebugName(vkDevice, VK_OBJECT_TYPE_FENCE, reinterpret_cast<uint64_t>(fence), label.data());
+    setVkObjectDebugName(vkDevice, VK_OBJECT_TYPE_FENCE, reinterpret_cast<uint64_t>(fence), label);
 #endif
 }
 } // namespace snap::rhi::backend::vulkan

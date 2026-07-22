@@ -1,7 +1,9 @@
 #pragma once
 
 #include "snap/rhi/DeviceChild.hpp"
+#include "snap/rhi/Limits.h"
 #include "snap/rhi/PipelineLayoutCreateInfo.h"
+#include "snap/rhi/common/small_vector.h"
 
 namespace snap::rhi {
 class Device;
@@ -11,11 +13,6 @@ class Device;
  *
  * `PipelineLayout` defines the descriptor set layout(s) that will be used by pipelines and command encoders when
  * binding resources.
- *
- * This is an API-agnostic object:
- * - Vulkan creates a native `VkPipelineLayout` from the provided descriptor set layouts.
- * - Other backends may not have a direct native equivalent; they typically store/validate the set layouts and use
- *   them to validate resource bindings.
  */
 class PipelineLayout : public snap::rhi::DeviceChild {
 public:
@@ -44,6 +41,8 @@ public:
     }
 
 protected:
+    snap::rhi::common::small_vector<snap::rhi::DescriptorSetLayout*, PipelineLayoutSetLayoutsInlineCapacity>
+        setLayoutPointers;
     PipelineLayoutCreateInfo info{};
 };
 } // namespace snap::rhi

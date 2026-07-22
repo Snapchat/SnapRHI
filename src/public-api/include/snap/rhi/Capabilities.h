@@ -51,34 +51,14 @@ struct PixelFormatProperties {
      */
     snap::rhi::SampleCount sampledTexture2DArrayColorSampleCounts = snap::rhi::SampleCount::Count1;
 
-    /**
-     *  Only snap::rhi::TextureType::Texture2D support multisampling.
-     *
-     *  Metal =>
-     *    1 All devices
-     *    2 All iOS and tvOS devices; some macOS devices
-     *    4 All devices
-     *    8 Some macOS devices
-     * https://developer.apple.com/documentation/metal/mtldevice/1433355-supportstexturesamplecount?language=objc
-     *
-     * Vulkan =>
-     *      Vulkan guarantees supporting 4xMSAA(VK_SAMPLE_COUNT_4_BIT) with non-integer formats
-     * https://github.com/gpuweb/gpuweb/issues/108
-     * https://www.khronos.org/registry/vulkan/specs/1.2-extensions/man/html/VkPhysicalDeviceLimits.html
-     *
-     * OpenGL ES 3.0+ =>
-     *      fixed-point or depth/depth-stencil formats supported 4xMSAA
-     *      floating formats should be checked with glGetInternalformativ
-     * https://www.khronos.org/registry/OpenGL-Refpages/es3/html/glGetInternalformativ.xhtml
-     */
-
     constexpr friend auto operator<=>(const PixelFormatProperties&, const PixelFormatProperties&) noexcept = default;
 };
 
 /**
  * @brief Properties of a device queue family.
  *
- * Backends that expose multiple hardware queue families (e.g., Vulkan) use this to describe per-family capabilities.
+ * Describes the capabilities of a single queue family. A device exposes one or more families; see
+ * `Capabilities::queueFamilyProperties` and `Capabilities::queueFamiliesCount`.
  */
 struct QueueFamilyProperties {
     /**
@@ -95,8 +75,19 @@ struct QueueFamilyProperties {
      * @brief Whether timestamp queries are supported on this queue family.
      *
      * This affects `QueryPool`/timestamp availability and may be used for profiling features.
+     * When `true`, pass-boundary timestamps (`PassTimestampWrites`) can be recorded.
      */
     bool isTimestampQuerySupported = false;
+
+    /**
+     * @brief Whether timestamps can be written at an arbitrary point between commands.
+     *
+     * When `true`, `CommandEncoder::writeTimestamp(QueryPool*, uint32_t)` records a timestamp
+     * mid-encoder, enabling fine-grained timing of individual command spans. When `false`, only
+     * pass-boundary timestamps (`PassTimestampWrites`) are available. Implies
+     * @ref isTimestampQuerySupported.
+     */
+    bool isInlineTimestampWriteSupported = false;
 
     constexpr friend auto operator<=>(const QueueFamilyProperties&, const QueueFamilyProperties&) noexcept = default;
 };
@@ -111,13 +102,6 @@ struct QueueFamilyProperties {
  * - Feature flags (`is*Supported`) answer "can I use this feature on the current backend/device?"
  * - Numeric limits (`max*`, `min*`) provide safe upper/lower bounds for validation and resource creation.
  * - Per-format/per-stage arrays describe *capability families* (formats, shader stages, queue families).
- *
- * ## Backend population
- * - **OpenGL**: derived from queried GL limits/extensions (see `backend/opengl/Profile::buildCapabilities()`).
- * - **Vulkan**: derived from `VkPhysicalDeviceProperties`/features/extensions (see
- * `backend/vulkan/Device::initCapabilities()`).
- * - **Metal**: derived from Metal feature set tables and OS availability checks.
- * - **NoOp**: minimal defaults.
  */
 struct Capabilities {
     /**
@@ -133,7 +117,7 @@ struct Capabilities {
     bool isNPOTWrapModeSupported = false;
     /** @brief Whether clamp-to-border sampler addressing is supported. */
     bool isClampToBorderSupported = false;
-    /** @brief Whether clamp-to-zero addressing mode is supported (backend-specific). */
+    /** @brief Whether clamp-to-zero sampler addressing is supported. */
     bool isClampToZeroSupported = false;
     /** @brief Whether texture arrays are supported. */
     bool isTextureArraySupported = false;
@@ -143,7 +127,7 @@ struct Capabilities {
     bool isMinMaxBlendModeSupported = false;
     /** @brief Whether rendering directly to non-zero mip levels is supported. */
     bool isRenderToMipmapSupported = false;
-    /** @brief Whether `glGenerateMipmap`/equivalent supports NPOT textures. */
+    /** @brief Whether the mipmap-generation command supports non-power-of-two textures. */
     bool isNPOTGenerateMipmapCmdSupported = false;
     /** @brief Whether depth cube map textures are supported. */
     bool isDepthCubeMapSupported = false;
@@ -151,7 +135,7 @@ struct Capabilities {
     bool isPolygonOffsetClampSupported = false;
     /** @brief Whether alpha-to-coverage is supported. */
     bool isAlphaToCoverageSupported = false;
-    /** @brief Whether alpha-to-one is supported (mostly backend-specific). */
+    /** @brief Whether alpha-to-one is supported. */
     bool isAlphaToOneEnableSupported = false;
     /** @brief Whether MRT blend settings can differ per render target. */
     bool isMRTBlendSettingsDifferent = false;
@@ -171,13 +155,43 @@ struct Capabilities {
     bool isShaderStorageBufferSupported = false;
     /** @brief Whether 32-bit index buffers are supported. */
     bool isUInt32IndexSupported = false;
+    /** @brief Whether 8-bit index buffers (`IndexType::UInt8`) are supported. */
+    bool isUInt8IndexSupported = false;
+    /** @brief Descriptor types usable as bindless descriptor arrays; `BindlessSupportBits::None` when unsupported. */
+    snap::rhi::BindlessSupportBits bindlessSupport = snap::rhi::BindlessSupportBits::None;
+
+    /** @brief `DescriptorBindingFlags` usable on bindless bindings — a device may support arrays without every flag
+     * (e.g. no VariableDescriptorCount). `None` when `bindlessSupport` is `None`. */
+    snap::rhi::DescriptorBindingFlags bindlessBindingFlags = snap::rhi::DescriptorBindingFlags::None;
 
     /**
      * @brief Whether dynamic rendering is supported.
      *
-     * On Vulkan, this corresponds to VK_KHR_dynamic_rendering or Vulkan 1.3.
+     * If true, rendering can be encoded directly from a `RenderingInfo` description without creating
+     * `RenderPass`/`Framebuffer` objects.
      */
     bool isDynamicRenderingSupported = false;
+
+    /**
+     * @brief Whether imageless framebuffers are supported.
+     *
+     * When true, a @ref snap::rhi::Framebuffer can be created with
+     * FramebufferCreateInfo::imageless — attachment *descriptions* only, no textures — and the
+     * concrete attachment textures are supplied per render pass via
+     * RenderPassBeginInfo::imagelessAttachments. Lets one framebuffer serve render targets whose
+     * backing textures change every frame.
+     */
+    bool isImagelessFramebufferSupported = false;
+
+    /**
+     * @brief Whether 16-bit float (`half`) types are usable in shaders.
+     */
+    bool isShaderFloat16Supported = false;
+
+    /**
+     * @brief Whether 16-bit integer (`short/ushort`) types are usable in shaders.
+     */
+    bool isShaderInt16Supported = false;
 
     /**
      * @brief Vertex attribute data types that can be used with `VertexInputRate::Constant`.
@@ -187,13 +201,49 @@ struct Capabilities {
     /** @brief Whether `VertexInputRate::PerInstance` is supported (instancing). */
     bool isVertexInputRatePerInstanceSupported = false;
 
+    /** @brief Whether `baseInstance` parameter on `RenderCommandEncoder::draw{Indexed}` accepts non-zero values. */
+    bool isBaseInstanceSupported = false;
+
+    /**
+     * @brief Whether indirect draws are supported.
+     *
+     * If true, `RenderCommandEncoder::drawIndirect` / `drawIndexedIndirect` may be used to source draw
+     * arguments from a GPU buffer.
+     */
+    bool isIndirectDrawSupported = false;
+
+    /**
+     * @brief Whether the GPU natively honors a non-zero base-instance inside an indirect draw's
+     * argument record (`drawIndirect` / `drawIndexedIndirect`).
+     *
+     * Distinct from `isBaseInstanceSupported`, which applies only to direct draws: an indirect draw's
+     * arguments live in GPU memory and cannot be emulated, so a non-zero base-instance needs native
+     * support. Where this is false, set the args' base-instance to 0.
+     */
+    bool isIndirectDrawBaseInstanceSupported = false;
+
+    /**
+     * @brief Whether multiple indirect draws can be issued from one argument buffer in a single call.
+     *
+     * If true, `RenderCommandEncoder::multiDrawIndirect` / `multiDrawIndexedIndirect` issue `drawCount`
+     * argument records (spaced `stride` bytes apart) from a GPU buffer. Implies `isIndirectDrawSupported`;
+     * a per-record non-zero base-instance follows `isIndirectDrawBaseInstanceSupported`.
+     */
+    bool isMultiDrawIndirectSupported = false;
+
+    /**
+     * @brief Whether the draw count of a multi-draw-indirect can be read from a GPU buffer.
+     *
+     * If true, `RenderCommandEncoder::multiDrawIndirectCount` / `multiDrawIndexedIndirectCount` read the draw count
+     * from a `countBuffer` (clamped to `maxDrawCount`). Implies `isMultiDrawIndirectSupported`. There is no CPU-side
+     * fallback, so callers must gate on this capability; backends without GPU-sourced draw counts report false.
+     */
+    bool isDrawIndirectCountSupported = false;
+
     /**
      * @brief Whether framebuffer fetch / programmable blending is supported.
      *
-     * Backend notes:
-     * - OpenGL: EXT/ARM shader framebuffer fetch extensions.
-     * - Metal: fragment input `[[color(m)]]`.
-     * - Vulkan: not supported in this currently. https://github.com/KhronosGroup/Vulkan-Docs/issues/1649
+     * If true, fragment shaders may read the current value of a color attachment at the fragment's position.
      */
     bool isFramebufferFetchSupported = false;
 
@@ -231,16 +281,12 @@ struct Capabilities {
     /**
      * @brief Whether MSAA resolve is handled implicitly by the backend for multiview render targets.
      *
-     *  If true :
-     *      => SubpassDescription::colorAttachments shouldn't be used, MSAA texture will be created and resolved
-     * automatically by GPU driver. only SubpassDescription::resolveAttachments should contain non MSAA textures, that
-     * will be automatically resolved.
+     * If true, do not populate `SubpassDescription::colorAttachments`: the multisampled texture is created and
+     * resolved automatically, and `SubpassDescription::resolveAttachments` must contain the non-MSAA textures that
+     * receive the resolved result.
      *
-     * If false :
-     *      => SubpassDescription::resolveAttachments should used as resolveAttachments and
-     *      SubpassDescription::colorAttachments should used as colorAttachments.
-     *
-     *  https://www.khronos.org/registry/OpenGL/extensions/OVR/OVR_multiview_multisampled_render_to_texture.txt
+     * If false, populate `SubpassDescription::colorAttachments` with the MSAA color attachments and
+     * `SubpassDescription::resolveAttachments` with the resolve targets.
      */
     bool isMultiviewMSAAImplicitResolveEnabled = false;
 
@@ -315,6 +361,21 @@ struct Capabilities {
     /** @brief Maximum number of descriptor sets that can be bound simultaneously. */
     uint32_t maxBoundDescriptorSets = snap::rhi::SupportedLimit::MaxBoundDescriptorSets;
 
+    /** @brief Maximum total number of descriptors (summed over all types) in a single descriptor set layout. */
+    uint32_t maxPerSetDescriptors = snap::rhi::Unlimited;
+
+    /**
+     * @brief Maximum number of dynamic uniform-buffer descriptors that can appear across all sets of a
+     * single pipeline layout.
+     */
+    uint32_t maxDescriptorSetUniformBuffersDynamic = 0;
+
+    /**
+     * @brief Maximum number of dynamic storage-buffer descriptors that can appear across all sets of a
+     * single pipeline layout.
+     */
+    uint32_t maxDescriptorSetStorageBuffersDynamic = 0;
+
     /** @brief Maximum number of compute invocations in a single local workgroup. */
     uint32_t maxComputeWorkGroupInvocations = 0;
 
@@ -376,7 +437,7 @@ struct Capabilities {
      * @brief NDC (Normalized Device Coordinates) layout conventions used by the backend.
      *
      * After perspective division, coordinates are in NDC space.
-     * This struct captures the API-specific conventions for Y-axis
+     * This captures the active backend's conventions for Y-axis
      * direction and depth range in NDC.
      */
     snap::rhi::NDCLayout ndcLayout{snap::rhi::NDCLayout::YAxis::Up, snap::rhi::NDCLayout::DepthRange::MinusOneToOne};
@@ -391,11 +452,9 @@ struct Capabilities {
      * @brief The table of memory types supported by the physical device.
      *
      * @details
-     * This structure provides a detailed inventory of the memory heaps available on the device.
-     * - **Vulkan:** Directly maps to `VkPhysicalDeviceMemoryProperties`.
-     * - **Metal:** Maps to the available `MTLStorageMode` options on the current device (Shared vs. Managed).
-     * - **OpenGL:** Since OpenGL abstracts memory management, this table is populated with conservative
-     * approximations (e.g., always reporting a Coherent type) to maintain API consistency.
+     * This structure provides a detailed inventory of the memory heaps and memory types available on the device.
+     * Backends that do not expose explicit memory management populate the table with conservative approximations
+     * (e.g., always reporting a coherent type), so it is always valid to query.
      */
     snap::rhi::PhysicalDeviceMemoryProperties physicalDeviceMemoryProperties{};
 
@@ -424,9 +483,7 @@ struct Capabilities {
      * 1. The `offset` must be a multiple of this value.
      * 2. The `size` must be a multiple of this value (unless the range extends to the end of the buffer).
      *
-     * - **Vulkan:** Corresponds to `VkPhysicalDeviceLimits::nonCoherentAtomSize`.
-     * - **Other Backends:** If the API handles coherency automatically or doesn't enforce alignment,
-     * this will be set to 1.
+     * Backends that handle coherency automatically or do not enforce an alignment report 1.
      */
     uint64_t nonCoherentAtomSize = 1;
 

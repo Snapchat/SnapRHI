@@ -1,6 +1,7 @@
 #include "snap/rhi/backend/opengl/LogicalBuffer.hpp"
 #include "snap/rhi/backend/common/Utils.hpp"
 #include "snap/rhi/backend/opengl/Device.hpp"
+#include "snap/rhi/common/SafetyChecks.h"
 
 namespace snap::rhi::backend::opengl {
 LogicalBuffer::LogicalBuffer(Device* device,
@@ -14,7 +15,7 @@ LogicalBuffer::LogicalBuffer(Device* device, const snap::rhi::BufferCreateInfo& 
 }
 
 LogicalBuffer::~LogicalBuffer() {
-    if constexpr (snap::rhi::backend::common::enableSlowSafetyChecks()) {
+    if constexpr (snap::rhi::common::enableSlowSafetyChecks()) {
         int32_t cnt = mapCounter.load();
         SNAP_RHI_VALIDATE(validationLayer,
                           cnt == 0,
@@ -26,7 +27,7 @@ LogicalBuffer::~LogicalBuffer() {
 }
 
 std::byte* LogicalBuffer::map() {
-    if constexpr (snap::rhi::backend::common::enableSlowSafetyChecks()) {
+    if constexpr (snap::rhi::common::enableSlowSafetyChecks()) {
         int32_t cnt = mapCounter.load();
         SNAP_RHI_VALIDATE(validationLayer,
                           cnt >= 0,
@@ -42,7 +43,7 @@ std::byte* LogicalBuffer::map() {
 }
 
 void LogicalBuffer::unmap() {
-    if constexpr (snap::rhi::backend::common::enableSlowSafetyChecks()) {
+    if constexpr (snap::rhi::common::enableSlowSafetyChecks()) {
         int32_t cnt = mapCounter.load();
         SNAP_RHI_VALIDATE(validationLayer,
                           cnt > 0,
@@ -65,5 +66,9 @@ void LogicalBuffer::uploadData(const uint32_t offset, const std::span<const std:
         offset + rawData.size());
 
     memcpy(data.get() + offset, rawData.data(), rawData.size());
+}
+
+uint64_t LogicalBuffer::getCPUMemoryUsage() const {
+    return data ? info.size : 0;
 }
 } // namespace snap::rhi::backend::opengl

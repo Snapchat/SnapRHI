@@ -40,8 +40,7 @@ public:
 private:
     struct DescriptorSetData {
         snap::rhi::backend::opengl::DescriptorSet* descriptorSet = nullptr;
-        snap::rhi::backend::common::inplace_vector<uint32_t, snap::rhi::MaxDynamicOffsetsPerDescriptorSet>
-            dynamicOffsets{};
+        snap::rhi::common::inplace_vector<uint32_t, snap::rhi::MaxDynamicOffsetsPerDescriptorSet> dynamicOffsets{};
 
         friend auto operator<=>(const DescriptorSetData& lhs, const DescriptorSetData& rhs) noexcept = default;
     };

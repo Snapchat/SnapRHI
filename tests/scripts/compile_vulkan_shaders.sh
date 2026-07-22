@@ -16,6 +16,8 @@ glslc --target-env=vulkan1.0 -o "$SPV_DIR/passthrough_frag.spv" "$SHADER_DIR/pas
 glslc --target-env=vulkan1.0 -o "$SPV_DIR/fill_vert.spv"        "$SHADER_DIR/fill.vert"
 glslc --target-env=vulkan1.0 -o "$SPV_DIR/fill_frag.spv"        "$SHADER_DIR/fill.frag"
 glslc --target-env=vulkan1.0 -o "$SPV_DIR/compute_fill_comp.spv" "$SHADER_DIR/compute_fill.comp"
+glslc --target-env=vulkan1.0 -o "$SPV_DIR/draw_args_comp.spv"     "$SHADER_DIR/draw_args.comp"
+glslc --target-env=vulkan1.2 -o "$SPV_DIR/bindless_sample_comp.spv" "$SHADER_DIR/bindless_sample.comp"
 
 echo "All shaders compiled. Generating $HEADER ..."
 

@@ -23,7 +23,7 @@ void ComputeCmdPerformer::bindDescriptorSet(const snap::rhi::backend::opengl::Bi
     pipelineResourceState.bindDescriptorSet(
         cmd.binding,
         snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::DescriptorSet>(cmd.descriptorSet),
-        cmd.dynamicOffsets);
+        std::span(cmd.dynamicOffsets.data(), cmd.dynamicOffsetCount));
 }
 
 void ComputeCmdPerformer::bindComputePipeline(const snap::rhi::backend::opengl::BindComputePipelineCmd& cmd) {

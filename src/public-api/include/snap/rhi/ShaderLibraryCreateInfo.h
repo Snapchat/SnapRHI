@@ -19,12 +19,10 @@ namespace snap::rhi {
 /**
  * @brief Parameters controlling `snap::rhi::ShaderLibrary` creation.
  *
- * A shader library contains one or more shader entry points compiled as a single backend library/module.
+ * A shader library contains one or more shader entry points compiled as a single library.
  *
- * Backend support notes:
- * - OpenGL backends typically support only `ShaderLibraryCreateFlag::CompileFromSource` (GLSL source).
- * - Vulkan backends typically support only `ShaderLibraryCreateFlag::CompileFromBinary` (SPIR-V binary).
- * - Metal backends may support both source and binary libraries.
+ * The set of supported `ShaderLibraryCreateFlag` values — and the shading language / binary format expected in
+ * @ref code — depends on the active backend.
  */
 struct ShaderLibraryCreateInfo {
     /**
@@ -35,13 +33,12 @@ struct ShaderLibraryCreateInfo {
     /**
      * @brief Shader code payload.
      *
-     * The interpretation of this byte span depends on @ref libCompileFlag and the active backend:
-     * - Compile-from-source: UTF-8 text containing shader source.
-     * - Compile-from-binary: backend-specific binary format.
+     * The interpretation of this byte span depends on @ref libCompileFlag and the active device:
+     * - Compile-from-source: source text in a shading language supported by the target device.
+     * - Compile-from-binary: a precompiled binary or intermediate representation supported by the target device.
      *
-     * Vulkan (SPIR-V):
-     * - `code.size()` must be a multiple of 4.
-     * - `code.data()` must be aligned suitably for reading `uint32_t` words.
+     * The implementation copies or consumes the bytes without imposing an application-side pointer-alignment
+     * requirement. Format-specific size constraints still apply.
      */
     std::span<const uint8_t> code{};
 };

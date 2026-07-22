@@ -19,21 +19,11 @@ public:
         return pipeline;
     }
 
-    VkPipelineLayout getPipelineLayout() const {
-        return pipelineLayout;
-    }
-
-    uint32_t getDescriptorSetCount() const {
-        return descriptorSetCount;
-    }
-
 private:
     const snap::rhi::backend::common::ValidationLayer& validationLayer;
 
     VkDevice vkDevice = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    uint32_t descriptorSetCount = 0;
 
     snap::rhi::backend::common::ResourceResidencySet resourceResidencySet;
 };

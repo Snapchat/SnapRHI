@@ -29,8 +29,7 @@ struct DeviceCreateInfo {
      * Backends use these flags to enable optional features.
      *
      * Examples:
-     * - `DeviceCreateFlags::EnableDebugCallback`: enables API debug callbacks where supported (see OpenGL debug
-     * handler).
+     * - `DeviceCreateFlags::EnableDebugCallback`: enables backend debug callbacks where supported.
      * - `DeviceCreateFlags::ReclaimAsync`: allows running resource reclamation on a background thread.
      */
     snap::rhi::DeviceCreateFlags deviceCreateFlags = snap::rhi::DeviceCreateFlags::None;

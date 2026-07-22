@@ -13,7 +13,7 @@ snap::rhi::FenceStatus Fence::getStatus(uint64_t generationID) {
 
     if (commandBuffer != nil) {
         result = snap::rhi::FenceStatus::NotReady;
-        if (commandBuffer.status == MTLCommandBufferStatusCompleted) {
+        if (commandBuffer.status >= MTLCommandBufferStatusCompleted) {
             commandBuffer = nil;
             result = snap::rhi::FenceStatus::Completed;
         }

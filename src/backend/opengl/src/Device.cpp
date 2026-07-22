@@ -4,6 +4,7 @@
 #include "snap/rhi/backend/common/Logging.hpp"
 #include "snap/rhi/backend/common/PlatformSyncHandle.h"
 #include "snap/rhi/backend/opengl/Buffer.hpp"
+#include "snap/rhi/backend/opengl/CommandPool.hpp"
 #include "snap/rhi/backend/opengl/CommandQueue.hpp"
 #include "snap/rhi/backend/opengl/ComputePipeline.hpp"
 #include "snap/rhi/backend/opengl/DebugMessageHandler.h"
@@ -23,6 +24,7 @@
 #include "snap/rhi/backend/opengl/platform/android/Semaphore.h"
 #endif
 
+#include "snap/rhi/backend/common/DescriptorSetLayout.h"
 #include "snap/rhi/backend/common/PipelineLayout.h"
 #include "snap/rhi/backend/opengl/QueryPool.h"
 #include "snap/rhi/backend/opengl/ShaderModule.hpp"
@@ -37,7 +39,6 @@ namespace snap::rhi::backend::opengl {
 Device::Device(const snap::rhi::backend::opengl::DeviceCreateInfo& info)
     : snap::rhi::backend::common::Device(info.deviceInfo),
       glPipelineStatusCheckOptions(info.glPipelineStatusCheckOptions),
-      framebufferPoolOptions(info.framebufferPoolOptions),
       deviceResourcesAllocateOption(info.deviceResourcesAllocateOption),
       commandQueueErrorCheckOptions(info.commandQueueErrorCheckOptions),
       framebufferDetachOnScopeExitOptions(info.framebufferDetachOnScopeExitOptions),
@@ -45,7 +46,6 @@ Device::Device(const snap::rhi::backend::opengl::DeviceCreateInfo& info)
       loadOpDontCareBehavior(info.loadOpDontCareBehavior),
       resolveOpBehavior(info.resolveOpBehavior),
       glPBOOptions(info.glPBOOptions),
-      commandBufferPool(this),
       glProfile(this) {
     SNAP_RHI_VALIDATE(
         validationLayer,
@@ -143,8 +143,8 @@ Device::Device(const snap::rhi::backend::opengl::DeviceCreateInfo& info)
         });
 }
 
-Device::~Device() noexcept(false) {
-    {
+Device::~Device() noexcept {
+    try {
         SNAP_RHI_REPORT(validationLayer,
                         snap::rhi::ReportLevel::Debug,
                         snap::rhi::ValidationTag::DestroyOp,
@@ -155,16 +155,11 @@ Device::~Device() noexcept(false) {
         submissionTracker.reset();
         fencePool.reset();
         clearLazyDestroyResources();
-        {
-            SNAP_RHI_VALIDATE(validationLayer,
-                              commandBufferPool.isAllCommandBufferReleased(),
-                              snap::rhi::ReportLevel::CriticalError,
-                              snap::rhi::ValidationTag::DestroyOp,
-                              "[snap::rhi::backend::opengl::~Device] Some commandBuffer is being used! All Snap "
-                              "Graphics resources must "
-                              "be destroyed before destroying snap::rhi::Device.");
-        }
         debugMessageHandler.reset();
+    } catch (const std::exception& exception) {
+        SNAP_RHI_LOGE("[snap::rhi::backend::opengl::~Device] cleanup failed: %s", exception.what());
+    } catch (...) {
+        SNAP_RHI_LOGE("[snap::rhi::backend::opengl::~Device] cleanup failed with an unknown error");
     }
 
     mainDC.reset();
@@ -182,6 +177,32 @@ bool Device::isExternalSemaphoreSupported() const {
 #endif
 }
 
+std::vector<AliveFBOsSnapshot> Device::getAliveFBOsSnapshot() const {
+    std::vector<AliveFBOsSnapshot> snapshots;
+
+    auto appendDeviceContextFBOs = [&snapshots](const DeviceContext* dc) {
+        if (!dc) {
+            return;
+        }
+
+        snapshots.push_back({
+            .deviceContextUUID = dc->getDeviceContextUUID(),
+            .framebufferIds = dc->getAliveFramebufferIds(),
+        });
+    };
+
+    appendDeviceContextFBOs(mainDC.get());
+    appendDeviceContextFBOs(sharingDC.get());
+
+    for (const auto& resourceWeakPtr : getLiveResourceSnapshot()) {
+        const std::shared_ptr<snap::rhi::DeviceChild> resource = resourceWeakPtr.lock();
+        auto* dc = resource ? dynamic_cast<DeviceContext*>(resource.get()) : nullptr;
+        appendDeviceContextFBOs(dc);
+    }
+
+    return snapshots;
+}
+
 std::shared_ptr<snap::rhi::DeviceContext> Device::createDeviceContext(
     const snap::rhi::DeviceContextCreateInfo& dcCreateInfo) {
     DeviceContextUUID dcUUID = dcUUIDGen.fetch_add(1);
@@ -193,6 +214,10 @@ std::shared_ptr<snap::rhi::DeviceContext> Device::createDeviceContext(
 }
 
 snap::rhi::DeviceContext::Guard Device::setCurrent(snap::rhi::DeviceContext* ptr) {
+    if (ptr == nullptr) {
+        return snap::rhi::backend::opengl::DeviceContext::releaseCurrent();
+    }
+
     auto* dc = snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::DeviceContext>(ptr);
     return dc->makeCurrent();
 }
@@ -213,25 +238,31 @@ void Device::clearLazyDestroyResources() {
 }
 
 std::shared_ptr<snap::rhi::QueryPool> Device::createQueryPool(const snap::rhi::QueryPoolCreateInfo& info) {
-    // TODO: Implement OpenGL query pool creation
-    return nullptr;
-    // return opengl::Device::createResource<snap::rhi::QueryPool, snap::rhi::backend::opengl::QueryPool>(this, info);
+    if (getOpenGL().getFeatures().isTimerQuerySupported) {
+        return opengl::Device::createResource<snap::rhi::QueryPool, snap::rhi::backend::opengl::QueryPool>(this, info);
+    } else {
+        return nullptr;
+    }
 }
 
 std::shared_ptr<snap::rhi::CommandBuffer> Device::createCommandBuffer(const snap::rhi::CommandBufferCreateInfo& info) {
-    auto resource = std::shared_ptr<snap::rhi::CommandBuffer>(
-        commandBufferPool.acquireCommandBuffer(info), [deviceBase = shared_from_this()](auto* ptr) {
-            auto* device = snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::Device>(deviceBase.get());
-            /*
-             * deviceResourceRegistry.erase(...) must be called before releasing command buffer back to pool,
-             * because after commandBufferPool.releaseCommandBuffer(...) the ptr may be reused for another command
-             * buffer.
-             */
-            device->deviceResourceRegistry.erase(ptr);
-            device->commandBufferPool.releaseCommandBuffer(ptr);
-        });
-    deviceResourceRegistry.insert(resource);
-    return resource;
+    return createCommandBufferImpl<snap::rhi::backend::opengl::CommandPool>(info);
+}
+
+std::shared_ptr<snap::rhi::CommandPool> Device::createCommandPool(const snap::rhi::CommandPoolCreateInfo& info) {
+    if (!validateCommandPoolCreation(info)) {
+        return nullptr;
+    }
+    auto factory = [this, commandMemorySize = info.commandMemorySize] {
+        auto buffer =
+            std::make_unique<snap::rhi::backend::opengl::CommandBuffer>(this, snap::rhi::CommandBufferCreateInfo{});
+        if (commandMemorySize > 0) {
+            buffer->getCommandAllocator().reserve(commandMemorySize);
+        }
+        return buffer;
+    };
+    return opengl::Device::createResource<snap::rhi::CommandPool, snap::rhi::backend::opengl::CommandPool>(
+        this, info, std::move(factory));
 }
 
 std::shared_ptr<snap::rhi::Sampler> Device::createSampler(const snap::rhi::SamplerCreateInfo& info) {
@@ -357,7 +388,8 @@ std::shared_ptr<snap::rhi::ShaderModule> Device::createShaderModule(const snap::
 
 std::shared_ptr<snap::rhi::DescriptorSetLayout> Device::createDescriptorSetLayout(
     const snap::rhi::DescriptorSetLayoutCreateInfo& info) {
-    return opengl::Device::createResource<snap::rhi::DescriptorSetLayout, snap::rhi::DescriptorSetLayout>(this, info);
+    return opengl::Device::createResource<snap::rhi::DescriptorSetLayout,
+                                          snap::rhi::backend::common::DescriptorSetLayout>(this, info);
 }
 
 std::shared_ptr<snap::rhi::DescriptorPool> Device::createDescriptorPool(
@@ -388,7 +420,7 @@ std::shared_ptr<snap::rhi::PipelineCache> Device::createPipelineCache(const snap
 
 std::shared_ptr<snap::rhi::RenderPipeline> Device::createRenderPipeline(
     const snap::rhi::RenderPipelineCreateInfo& info) {
-    for (uint32_t i = 0; i < info.vertexInputState.attributesCount; ++i) {
+    for (uint32_t i = 0; i < info.vertexInputState.attributeDescription.size(); ++i) {
         SNAP_RHI_VALIDATE(
             validationLayer,
             (info.vertexInputState.attributeDescription[i].offset & 0x3) == 0,

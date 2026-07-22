@@ -29,26 +29,8 @@ size_t buildHash(const snap::rhi::backend::opengl::FramebufferAttachment& info) 
 }
 
 uint32_t getClearFBOPoolSize(snap::rhi::backend::opengl::DeviceContext* dc) {
-    snap::rhi::Device* device = dc->getDevice();
-    auto* glDevice = snap::rhi::backend::common::smart_cast<snap::rhi::backend::opengl::Device>(device);
-    if (!glDevice) {
-        return 0;
-    }
-
-    snap::rhi::backend::opengl::GLFramebufferPoolOption fboPoolOptions = glDevice->getFramebufferPoolOptions();
-    switch (fboPoolOptions) {
-        case snap::rhi::backend::opengl::GLFramebufferPoolOption::FBOPool_64:
-            return 64u;
-        case snap::rhi::backend::opengl::GLFramebufferPoolOption::FBOPool_32:
-            return 32u;
-        case snap::rhi::backend::opengl::GLFramebufferPoolOption::FBOPool_16:
-            return 16u;
-        case snap::rhi::backend::opengl::GLFramebufferPoolOption::FBOPool_8:
-            return 8u;
-
-        default:
-            return 0;
-    }
+    // 0 disables the pool; any non-zero value is used directly as the pool size.
+    return dc->getFramebufferPoolSize();
 }
 } // unnamed namespace
 
@@ -87,6 +69,15 @@ FramebufferId FramebufferPool::bindFramebuffer(FramebufferTarget target, const F
     auto& value = itr->second;
     ++value.useCount;
     return value.fbo->bind(target);
+}
+
+void FramebufferPool::appendAliveFramebufferIds(std::vector<FramebufferId>& ids) const {
+    for (const auto& entry : fbos) {
+        const auto& value = entry.second;
+        if (value.fbo && value.fbo->hasFramebufferObject()) {
+            ids.push_back(value.fbo->getFramebufferId());
+        }
+    }
 }
 
 void FramebufferPool::freeUnusedFBOs() {

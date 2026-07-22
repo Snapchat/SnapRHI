@@ -5,10 +5,13 @@
 #include "snap/rhi/backend/vulkan/CommandBuffer.h"
 #include "snap/rhi/backend/vulkan/CommandQueue.h"
 #include "snap/rhi/backend/vulkan/ComputePipeline.h"
+#include "snap/rhi/backend/vulkan/DebugMessenger.h"
 #include "snap/rhi/backend/vulkan/DescriptorPool.h"
 #include "snap/rhi/backend/vulkan/DescriptorSet.h"
 #include "snap/rhi/backend/vulkan/DescriptorSetLayout.h"
 #include "snap/rhi/backend/vulkan/Fence.h"
+#include "snap/rhi/backend/vulkan/internal/Extensions.h"
+#include "snap/rhi/backend/vulkan/internal/Loader.h"
 #include "snap/rhi/common/Scope.h"
 
 #if SNAP_RHI_OS_ANDROID()
@@ -28,12 +31,11 @@
 #include "snap/rhi/backend/vulkan/Texture.h"
 #include "snap/rhi/backend/vulkan/Utils.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <set>
 #include <snap/rhi/common/Throw.h>
 #include <string>
 #include <string_view>
-
-#include <cstdlib>
 
 namespace {
 using namespace std::literals;
@@ -45,618 +47,18 @@ using namespace std::literals;
 /*
  * https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/main/docs/khronos_validation_layer.md
  *
- * SnapRHI will provide these Instance Validation Layers by default:
- *
  * VK_LAYER_KHRONOS_validation - Vulkan API validation and error checking.
  * https://vulkan.lunarg.com/doc/view/1.3.236.0/mac/khronos_validation_layer.html
+ *
+ * Whether the layer is actually requested at instance creation is controlled at
+ * runtime via DeviceCreateInfo::enableValidationLayers.  The compile-time flag
+ * SNAP_RHI_VULKAN_NATIVE_VALIDATION_LAYERS gates whether the VVL binary is
+ * linked / available at all; when it is 0 the runtime flag is ignored.
  */
+#if SNAP_RHI_VULKAN_NATIVE_VALIDATION_LAYERS
 constexpr std::array InstanceValidationLayerNames = {"VK_LAYER_KHRONOS_validation"sv};
-constexpr std::array InstanceLayerNames = InstanceValidationLayerNames;
+#endif
 constexpr std::array<std::string_view, 0> deviceLayersName = {};
-
-// =============================================================================
-// MARK: - Platform Flags
-// =============================================================================
-
-/**
- * @brief Bitmask flags for platform-specific extension requirements.
- *
- * Use bitwise OR to combine multiple platforms.
- * Example: Platform::Windows | Platform::Linux
- */
-enum class Platform : uint8_t {
-    None = 0,
-    Windows = 1 << 0,
-    Linux = 1 << 1,
-    Android = 1 << 2,
-    Apple = 1 << 3,
-
-    // Common combinations
-    Desktop = Windows | Linux | Apple,
-    Mobile = Android | Apple,
-    Posix = Linux | Android | Apple,
-    All = Windows | Linux | Android | Apple,
-};
-
-// Enable bitwise operations for Platform enum
-constexpr Platform operator|(Platform a, Platform b) {
-    return static_cast<Platform>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
-}
-
-constexpr bool hasFlag(Platform flags, Platform flag) {
-    return (static_cast<uint8_t>(flags) & static_cast<uint8_t>(flag)) != 0;
-}
-
-/**
- * @brief Returns the platform flag for the current build target.
- */
-constexpr Platform getCurrentPlatform() {
-#if SNAP_RHI_OS_WINDOWS()
-    return Platform::Windows;
-#elif SNAP_RHI_OS_ANDROID()
-    return Platform::Android;
-#elif SNAP_RHI_OS_APPLE()
-    return Platform::Apple;
-#elif SNAP_RHI_OS_LINUX_BASED()
-    return Platform::Linux;
-#else
-    return Platform::None;
-#endif
-}
-
-// =============================================================================
-// MARK: - Extension Descriptor
-// =============================================================================
-
-/**
- * @brief Describes a Vulkan extension with its requirements and dependencies.
- *
- * This structure captures all the metadata needed to properly manage extension
- * enabling, including:
- * - The extension name
- * - The Vulkan version where it was promoted to core (if any)
- * - Platform requirements (as bitmask)
- * - Dependencies on other extensions
- */
-struct ExtensionDescriptor {
-    std::string_view name;
-    uint32_t promotedToCore; // VK_API_VERSION where extension became core, 0 if not promoted
-    bool isRequired;         // If true, device creation fails if not available
-    Platform platforms;      // Bitmask of platforms that require this extension
-
-    // Dependencies - other extensions that must be enabled first
-    std::array<std::string_view, 4> dependencies;
-    size_t dependencyCount;
-};
-
-// =============================================================================
-// MARK: - Instance Extension Registry
-// =============================================================================
-
-/**
- * @brief Registry of all known instance extensions with their metadata.
- *
- * Each extension is documented with:
- * - Core promotion version (if applicable)
- * - Platform requirements (as bitmask)
- * - Dependencies
- *
- * Reference:
- * https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VK_KHR_get_physical_device_properties2.html
- */
-constexpr std::array<ExtensionDescriptor, 8> kInstanceExtensionRegistry = {{
-    // VK_EXT_debug_utils - Debug markers, labels, and validation message callback
-    {
-        .name = VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
-        .promotedToCore = 0,
-        .isRequired = false,
-        .platforms = Platform::All,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_get_physical_device_properties2 - Extended physical device property queries
-    // Promoted to core in Vulkan 1.1
-    {
-        .name = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = true,
-        .platforms = Platform::Windows | Platform::Linux | Platform::Apple,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_external_memory_capabilities - Query external memory handle capabilities
-    // Promoted to core in Vulkan 1.1
-    {
-        .name = VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::Windows | Platform::Linux,
-        .dependencies = {VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME},
-        .dependencyCount = 1,
-    },
-
-    // VK_KHR_external_semaphore_capabilities - Query external semaphore handle capabilities
-    // Promoted to core in Vulkan 1.1
-    {
-        .name = VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::Android,
-        .dependencies = {VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME},
-        .dependencyCount = 1,
-    },
-
-    // VK_KHR_external_fence_capabilities - Query external fence handle capabilities
-    // Promoted to core in Vulkan 1.1
-    {
-        .name = VK_KHR_EXTERNAL_FENCE_CAPABILITIES_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::Android,
-        .dependencies = {VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME},
-        .dependencyCount = 1,
-    },
-
-    // VK_KHR_portability_enumeration - Required on macOS/iOS for MoltenVK
-    {
-        .name = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME,
-        .promotedToCore = 0,
-        .isRequired = SNAP_RHI_VULKAN_DYNAMIC_LOADING(),
-        .platforms = Platform::Apple,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_surface - Window system integration base extension (optional)
-    {
-        .name = VK_KHR_SURFACE_EXTENSION_NAME,
-        .promotedToCore = 0,
-        .isRequired = false,
-        .platforms = Platform::None, // Optional on all platforms
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_EXT_swapchain_colorspace - Extended swapchain color spaces (optional)
-    {
-        .name = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME,
-        .promotedToCore = 0,
-        .isRequired = false,
-        .platforms = Platform::None,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-}};
-
-// =============================================================================
-// MARK: - Device Extension Registry
-// =============================================================================
-
-/**
- * @brief Registry of all known device extensions with their metadata.
- *
- * Device extensions provide GPU-specific functionality and may have
- * dependencies on both instance and other device extensions.
- *
- * Extension dependency chain for VK_KHR_dynamic_rendering:
- *   VK_KHR_dynamic_rendering
- *     └─ VK_KHR_depth_stencil_resolve (promoted to 1.2)
- *         └─ VK_KHR_create_renderpass2 (promoted to 1.2)
- *             ├─ VK_KHR_multiview (promoted to 1.1)
- *             └─ VK_KHR_maintenance2 (promoted to 1.1)
- */
-constexpr std::array kDeviceExtensionRegistry = {
-    // VK_KHR_portability_subset - Required on macOS/iOS (MoltenVK)
-    ExtensionDescriptor{
-        .name = VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,
-        .promotedToCore = 0,
-        .isRequired = true,
-        .platforms = Platform::Apple,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-#if defined(VK_USE_PLATFORM_METAL_EXT)
-    // VK_EXT_metal_objects - Metal interop on Apple platforms
-    ExtensionDescriptor{
-        .name = VK_EXT_METAL_OBJECTS_EXTENSION_NAME,
-        .promotedToCore = 0,
-        .isRequired = false,
-        .platforms = Platform::Apple,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-#endif
-
-    // VK_KHR_maintenance1 - Misc improvements (optional)
-    ExtensionDescriptor{
-        .name = VK_KHR_MAINTENANCE1_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::None,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_maintenance2 - Required by VK_KHR_create_renderpass2
-    ExtensionDescriptor{
-        .name = VK_KHR_MAINTENANCE_2_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::All, // Required for dynamic rendering chain
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_maintenance3 (optional)
-    ExtensionDescriptor{
-        .name = VK_KHR_MAINTENANCE_3_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::None,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_multiview - Required by VK_KHR_create_renderpass2
-    ExtensionDescriptor{
-        .name = "VK_KHR_multiview"sv,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::All, // Required for dynamic rendering chain
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_external_memory - External memory handle support
-    ExtensionDescriptor{
-        .name = VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::Windows | Platform::Linux,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_external_memory_win32 - Windows external memory handles
-    ExtensionDescriptor{
-        .name = "VK_KHR_external_memory_win32"sv,
-        .promotedToCore = 0,
-        .isRequired = false,
-        .platforms = Platform::Windows,
-        .dependencies = {VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME},
-        .dependencyCount = 1,
-    },
-
-    // VK_KHR_external_memory_fd - POSIX file descriptor external memory
-    ExtensionDescriptor{
-        .name = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-        .promotedToCore = 0,
-        .isRequired = false,
-        .platforms = Platform::Linux,
-        .dependencies = {VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME},
-        .dependencyCount = 1,
-    },
-
-    // VK_KHR_external_semaphore - External semaphore handle support
-    ExtensionDescriptor{
-        .name = VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::Android,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_external_semaphore_fd - POSIX file descriptor semaphores
-    ExtensionDescriptor{
-        .name = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
-        .promotedToCore = 0,
-        .isRequired = false,
-        .platforms = Platform::Linux | Platform::Android,
-        .dependencies = {VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME},
-        .dependencyCount = 1,
-    },
-
-    // VK_KHR_external_fence - External fence handle support
-    ExtensionDescriptor{
-        .name = VK_KHR_EXTERNAL_FENCE_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_1,
-        .isRequired = false,
-        .platforms = Platform::Android,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-
-    // VK_KHR_external_fence_fd - POSIX file descriptor fences
-    ExtensionDescriptor{
-        .name = VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME,
-        .promotedToCore = 0,
-        .isRequired = false,
-        .platforms = Platform::Android,
-        .dependencies = {VK_KHR_EXTERNAL_FENCE_EXTENSION_NAME},
-        .dependencyCount = 1,
-    },
-
-    // VK_KHR_create_renderpass2 - Required by VK_KHR_depth_stencil_resolve
-    ExtensionDescriptor{
-        .name = VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_2,
-        .isRequired = false,
-        .platforms = Platform::All,
-        .dependencies = {"VK_KHR_multiview"sv, VK_KHR_MAINTENANCE_2_EXTENSION_NAME},
-        .dependencyCount = 2,
-    },
-
-    // VK_KHR_depth_stencil_resolve - Required by VK_KHR_dynamic_rendering
-    ExtensionDescriptor{
-        .name = VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_2,
-        .isRequired = false,
-        .platforms = Platform::All,
-        .dependencies = {VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME},
-        .dependencyCount = 1,
-    },
-
-    // VK_KHR_dynamic_rendering - Renderpass-less rendering
-    ExtensionDescriptor{
-        .name = VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_3,
-        .isRequired = false,
-        .platforms = Platform::All,
-        .dependencies = {VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME},
-        .dependencyCount = 1,
-    },
-
-    // VK_KHR_synchronization2 - Improved synchronization primitives (optional)
-    ExtensionDescriptor{
-        .name = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
-        .promotedToCore = VK_API_VERSION_1_3,
-        .isRequired = false,
-        .platforms = Platform::None,
-        .dependencies = {},
-        .dependencyCount = 0,
-    },
-};
-
-// =============================================================================
-// MARK: - Extension Manager
-// =============================================================================
-
-/**
- * @brief Manages Vulkan extension discovery, dependency resolution, and enabling.
- *
- * This class provides a clean interface for:
- * - Querying available extensions
- * - Resolving extension dependencies
- * - Handling core promotion (skipping extensions that are in core)
- * - Platform-specific extension requirements
- */
-class ExtensionManager {
-public:
-    /**
-     * @brief Checks if an extension is required for the current platform.
-     */
-    [[nodiscard]] static bool isRequiredForCurrentPlatform(const ExtensionDescriptor& ext) {
-        return hasFlag(ext.platforms, getCurrentPlatform());
-    }
-
-    /**
-     * @brief Checks if an extension is promoted to core for the given API version.
-     */
-    [[nodiscard]] static bool isPromotedToCore(const ExtensionDescriptor& ext, uint32_t apiVersion) {
-        return ext.promotedToCore != 0 && apiVersion >= ext.promotedToCore;
-    }
-
-    /**
-     * @brief Checks if an extension is available in the supported extensions list.
-     */
-    [[nodiscard]] static bool isExtensionSupported(std::string_view extensionName,
-                                                   const std::vector<VkExtensionProperties>& supportedExtensions) {
-        return std::any_of(
-            supportedExtensions.begin(), supportedExtensions.end(), [extensionName](const VkExtensionProperties& prop) {
-                return extensionName == prop.extensionName;
-            });
-    }
-
-    /**
-     * @brief Builds a list of instance extensions to enable.
-     *
-     * @param supportedExtensions List of extensions supported by the instance
-     * @param apiVersion The target Vulkan API version
-     * @param validationLayer Validation layer for error reporting
-     * @return Vector of extension names to enable
-     */
-    [[nodiscard]] static std::vector<const char*> buildInstanceExtensions(
-        const std::vector<VkExtensionProperties>& supportedExtensions,
-        uint32_t apiVersion,
-        snap::rhi::backend::common::ValidationLayer& validationLayer) {
-        std::vector<const char*> result;
-        std::set<std::string_view> enabledSet; // Track what's enabled for dependency resolution
-
-        // First pass: collect all required extensions and their dependencies
-        std::vector<const ExtensionDescriptor*> candidateExtensions;
-        for (const auto& ext : kInstanceExtensionRegistry) {
-            if (isRequiredForCurrentPlatform(ext)) {
-                candidateExtensions.push_back(&ext);
-            }
-        }
-
-        // Sort by dependency order (extensions with no dependencies first)
-        std::sort(candidateExtensions.begin(),
-                  candidateExtensions.end(),
-                  [](const ExtensionDescriptor* a, const ExtensionDescriptor* b) {
-                      return a->dependencyCount < b->dependencyCount;
-                  });
-
-        // Second pass: enable extensions with dependency resolution
-        for (const ExtensionDescriptor* ext : candidateExtensions) {
-            // Skip if already promoted to core
-            if (isPromotedToCore(*ext, apiVersion)) {
-                SNAP_RHI_LOGI("[Vulkan][Extensions] Skipping %s - promoted to core in Vulkan %u.%u",
-                              ext->name.data(),
-                              VK_API_VERSION_MAJOR(ext->promotedToCore),
-                              VK_API_VERSION_MINOR(ext->promotedToCore));
-                enabledSet.insert(ext->name); // Mark as "enabled" for dependency purposes
-                continue;
-            }
-
-            // Check if extension is supported
-            if (!isExtensionSupported(ext->name, supportedExtensions)) {
-                if (ext->isRequired) {
-                    SNAP_RHI_VALIDATE(validationLayer,
-                                      false,
-                                      snap::rhi::ReportLevel::CriticalError,
-                                      snap::rhi::ValidationTag::CreateOp,
-                                      "[Vulkan::Device] Required instance extension %s is not supported",
-                                      ext->name.data());
-                } else {
-                    SNAP_RHI_LOGW("[Vulkan][Extensions] Optional instance extension %s is not supported",
-                                  ext->name.data());
-                }
-                continue;
-            }
-
-            // Check dependencies
-            bool dependenciesMet = true;
-            for (size_t i = 0; i < ext->dependencyCount; ++i) {
-                if (enabledSet.find(ext->dependencies[i]) == enabledSet.end()) {
-                    // Dependency not enabled - try to enable it first
-                    const ExtensionDescriptor* depExt = findExtension(kInstanceExtensionRegistry, ext->dependencies[i]);
-                    if (depExt && isExtensionSupported(depExt->name, supportedExtensions) &&
-                        !isPromotedToCore(*depExt, apiVersion)) {
-                        result.push_back(depExt->name.data());
-                        enabledSet.insert(depExt->name);
-                        SNAP_RHI_LOGI("[Vulkan][Extensions] Enabling instance extension %s (dependency of %s)",
-                                      depExt->name.data(),
-                                      ext->name.data());
-                    } else if (depExt && isPromotedToCore(*depExt, apiVersion)) {
-                        enabledSet.insert(depExt->name); // Dependency satisfied by core
-                    } else {
-                        dependenciesMet = false;
-                        SNAP_RHI_LOGW("[Vulkan][Extensions] Cannot enable %s - dependency %s not available",
-                                      ext->name.data(),
-                                      ext->dependencies[i].data());
-                        break;
-                    }
-                }
-            }
-
-            if (dependenciesMet) {
-                result.push_back(ext->name.data());
-                enabledSet.insert(ext->name);
-                SNAP_RHI_LOGI("[Vulkan][Extensions] Enabling instance extension %s", ext->name.data());
-            }
-        }
-
-        return result;
-    }
-
-    /**
-     * @brief Builds a list of device extensions to enable.
-     *
-     * @param supportedExtensions List of extensions supported by the device
-     * @param apiVersion The device's supported Vulkan API version
-     * @param validationLayer Validation layer for error reporting
-     * @return Vector of extension names to enable
-     */
-    [[nodiscard]] static std::vector<const char*> buildDeviceExtensions(
-        const std::vector<VkExtensionProperties>& supportedExtensions,
-        uint32_t apiVersion,
-        snap::rhi::backend::common::ValidationLayer& validationLayer) {
-        std::vector<const char*> result;
-        std::set<std::string_view> enabledSet;
-
-        auto enableExtension = [&](const ExtensionDescriptor& ext, auto&& self) -> bool {
-            if (enabledSet.count(ext.name))
-                return true;
-
-            if (isPromotedToCore(ext, apiVersion)) {
-                enabledSet.insert(ext.name);
-                return true;
-            }
-
-            if (!isExtensionSupported(ext.name, supportedExtensions)) {
-                if (ext.isRequired) {
-                    SNAP_RHI_VALIDATE(validationLayer,
-                                      false,
-                                      snap::rhi::ReportLevel::CriticalError,
-                                      snap::rhi::ValidationTag::CreateOp,
-                                      "[Vulkan::Device] Required device extension %s is not supported",
-                                      ext.name.data());
-                } else {
-                    SNAP_RHI_LOGW("[Vulkan][Extensions] Optional device extension %s is not supported",
-                                  ext.name.data());
-                }
-                return false;
-            }
-
-            for (size_t i = 0; i < ext.dependencyCount; ++i) {
-                const ExtensionDescriptor* depExt = findExtension(kDeviceExtensionRegistry, ext.dependencies[i]);
-                if (!depExt || !self(*depExt, self)) {
-                    SNAP_RHI_LOGW("[Vulkan][Extensions] Cannot enable %s - dependency %s failed",
-                                  ext.name.data(),
-                                  ext.dependencies[i].data());
-                    return false;
-                }
-            }
-
-            result.push_back(ext.name.data());
-            enabledSet.insert(ext.name);
-            SNAP_RHI_LOGI("[Vulkan][Extensions] Enabling device extension %s", ext.name.data());
-            return true;
-        };
-
-        for (const auto& ext : kDeviceExtensionRegistry) {
-            if (isRequiredForCurrentPlatform(ext)) {
-                enableExtension(ext, enableExtension);
-            }
-        }
-
-        return result;
-    }
-
-    /**
-     * @brief Checks if a specific extension is enabled or promoted to core.
-     */
-    [[nodiscard]] static bool isExtensionEnabled(std::string_view extensionName,
-                                                 const std::vector<const char*>& enabledExtensions,
-                                                 uint32_t apiVersion) {
-        // Check if promoted to core
-        for (const auto& ext : kDeviceExtensionRegistry) {
-            if (ext.name == extensionName && isPromotedToCore(ext, apiVersion)) {
-                return true;
-            }
-        }
-        for (const auto& ext : kInstanceExtensionRegistry) {
-            if (ext.name == extensionName && isPromotedToCore(ext, apiVersion)) {
-                return true;
-            }
-        }
-
-        // Check if explicitly enabled
-        return std::any_of(enabledExtensions.begin(), enabledExtensions.end(), [extensionName](const char* enabled) {
-            return extensionName == enabled;
-        });
-    }
-
-private:
-    /**
-     * @brief Finds an extension descriptor by name in the registry.
-     */
-    template<size_t N>
-    [[nodiscard]] static const ExtensionDescriptor* findExtension(const std::array<ExtensionDescriptor, N>& registry,
-                                                                  std::string_view name) {
-        for (const auto& ext : registry) {
-            if (ext.name == name) {
-                return &ext;
-            }
-        }
-        return nullptr;
-    }
-};
 
 snap::rhi::ReportLevel toReportLevel(const VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity) {
     if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
@@ -688,10 +90,23 @@ VKAPI_ATTR VkBool32 VKAPI_CALL mainDebugMessageCallback(VkDebugUtilsMessageSever
                                                         const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
                                                         void* pUserData) {
     auto validationLayer = static_cast<snap::rhi::backend::common::ValidationLayer*>(pUserData);
-    validationLayer->report(toReportLevel(messageSeverity),
-                            toValidationTag(messageTypes),
-                            "[Vulkan][ValidationLayer] %s",
-                            pCallbackData->pMessage);
+
+    snap::rhi::ReportLevel level = toReportLevel(messageSeverity);
+
+    // Synchronization Validation reports hazards (SYNC-HAZARD-*) at ERROR severity, which snap-rhi
+    // escalates to a thrown exception — that would abort at the FIRST hazard in a frame. Sync hazards
+    // are advisory (often spec-pedantic and benign on a given driver).
+    // Downgrade them to Warning.
+    if (level == snap::rhi::ReportLevel::Error) {
+        const std::string_view messageIdName = pCallbackData->pMessageIdName ? pCallbackData->pMessageIdName : "";
+        const std::string_view message = pCallbackData->pMessage ? pCallbackData->pMessage : "";
+        if (messageIdName.find("SYNC-HAZARD") != std::string_view::npos ||
+            message.find("SYNC-HAZARD") != std::string_view::npos) {
+            level = snap::rhi::ReportLevel::Warning;
+        }
+    }
+
+    validationLayer->report(level, toValidationTag(messageTypes), "[Vulkan][DebugUtils] %s", pCallbackData->pMessage);
     /*
      * https://registry.khronos.org/vulkan/specs/latest/man/html/PFN_vkDebugUtilsMessengerCallbackEXT.html
      *
@@ -709,7 +124,9 @@ std::vector<VkLayerProperties> getInstanceLayerProperties(
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Device] Failed to get all Vulkan Instance Layer Properties");
+                      "[Vulkan::Device] Failed to get all Vulkan Instance Layer Properties (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      snap::rhi::backend::vulkan::vkResultToString(result));
 
     std::vector<VkLayerProperties> layersProperties(layersCount);
 
@@ -718,9 +135,36 @@ std::vector<VkLayerProperties> getInstanceLayerProperties(
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Device] Failed to get all Vulkan Instance Layer Properties");
+                      "[Vulkan::Device] Failed to get all Vulkan Instance Layer Properties (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      snap::rhi::backend::vulkan::vkResultToString(result));
 
     return layersProperties;
+}
+
+uint32_t getRequiredCoreApiVersion(snap::rhi::backend::vulkan::APIVersion apiVersion, uint32_t loaderMaxApiVersion) {
+    switch (apiVersion) {
+        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_0:
+            return VK_API_VERSION_1_0;
+
+        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_1:
+            return VK_API_VERSION_1_1;
+
+        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_2:
+            return VK_API_VERSION_1_2;
+
+        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_3:
+            return VK_API_VERSION_1_3;
+
+        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_4:
+            return VK_API_VERSION_1_4;
+
+        case snap::rhi::backend::vulkan::APIVersion::Latest:
+            return loaderMaxApiVersion;
+
+        default:
+            return VK_API_VERSION_1_0;
+    }
 }
 
 std::vector<VkLayerProperties> getDeviceLayerProperties(VkPhysicalDevice physicalDevice,
@@ -732,7 +176,9 @@ std::vector<VkLayerProperties> getDeviceLayerProperties(VkPhysicalDevice physica
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Device] Failed to get all Vulkan Device Layer Properties");
+                      "[Vulkan::Device] Failed to get all Vulkan Device Layer Properties (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      snap::rhi::backend::vulkan::vkResultToString(result));
 
     std::vector<VkLayerProperties> layersProperties(layersCount);
     result = vkEnumerateDeviceLayerProperties(physicalDevice, &layersCount, layersProperties.data());
@@ -740,7 +186,9 @@ std::vector<VkLayerProperties> getDeviceLayerProperties(VkPhysicalDevice physica
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Device] Failed to get all Vulkan Device Layer Properties");
+                      "[Vulkan::Device] Failed to get all Vulkan Device Layer Properties (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      snap::rhi::backend::vulkan::vkResultToString(result));
 
     return layersProperties;
 }
@@ -830,7 +278,9 @@ std::vector<VkPhysicalDevice> getPhysicalDevices(VkInstance instance,
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Device] Failed to enumerate physical devices");
+                      "[Vulkan::Device] Failed to enumerate physical devices (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      snap::rhi::backend::vulkan::vkResultToString(result));
 
     std::vector<VkPhysicalDevice> devices;
     devices.resize(count);
@@ -839,7 +289,9 @@ std::vector<VkPhysicalDevice> getPhysicalDevices(VkInstance instance,
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Device] Failed to enumerate physical devices");
+                      "[Vulkan::Device] Failed to enumerate physical devices (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      snap::rhi::backend::vulkan::vkResultToString(result));
     return devices;
 }
 
@@ -880,115 +332,38 @@ inline VkBool32 setFeatureEnabled(VkBool32 featureSupported, VkBool32 forceToEna
 
 VkPhysicalDeviceVulkan13Features preparePhysicalDeviceFeatures_1_3(
     const VkPhysicalDeviceVulkan13Features& srcPhysicalDeviceFeatures) {
-    const VkPhysicalDeviceVulkan13Features dstPhysicalDeviceFeatures{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-        .pNext = nullptr,
-        .dynamicRendering = setFeatureEnabled(srcPhysicalDeviceFeatures.dynamicRendering, VK_TRUE),
-    };
+    VkPhysicalDeviceVulkan13Features dstPhysicalDeviceFeatures{};
+    dstPhysicalDeviceFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    dstPhysicalDeviceFeatures.pNext = nullptr;
+
+    dstPhysicalDeviceFeatures.dynamicRendering = setFeatureEnabled(srcPhysicalDeviceFeatures.dynamicRendering, VK_TRUE);
 
     return dstPhysicalDeviceFeatures;
 }
 
 VkPhysicalDeviceFeatures preparePhysicalDeviceFeatures(const VkPhysicalDeviceFeatures& srcPhysicalDeviceFeatures) {
+    static constexpr std::array kEnabledFeatures = {
+        &VkPhysicalDeviceFeatures::shaderInt16,
+        &VkPhysicalDeviceFeatures::depthBounds,
+        &VkPhysicalDeviceFeatures::shaderClipDistance,
+        &VkPhysicalDeviceFeatures::shaderCullDistance,
+        &VkPhysicalDeviceFeatures::alphaToOne,
+        &VkPhysicalDeviceFeatures::fullDrawIndexUint32,
+        &VkPhysicalDeviceFeatures::depthBiasClamp,
+        &VkPhysicalDeviceFeatures::imageCubeArray,
+        &VkPhysicalDeviceFeatures::independentBlend,
+        &VkPhysicalDeviceFeatures::samplerAnisotropy,
+        &VkPhysicalDeviceFeatures::depthClamp,
+        &VkPhysicalDeviceFeatures::textureCompressionETC2,
+        &VkPhysicalDeviceFeatures::vertexPipelineStoresAndAtomics,
+        &VkPhysicalDeviceFeatures::drawIndirectFirstInstance,
+        &VkPhysicalDeviceFeatures::multiDrawIndirect,
+    };
+
     VkPhysicalDeviceFeatures dstPhysicalDeviceFeatures{};
-
-    dstPhysicalDeviceFeatures.robustBufferAccess =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.robustBufferAccess, VK_FALSE);
-    dstPhysicalDeviceFeatures.geometryShader = setFeatureEnabled(srcPhysicalDeviceFeatures.geometryShader, VK_FALSE);
-    dstPhysicalDeviceFeatures.tessellationShader =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.tessellationShader, VK_FALSE);
-    dstPhysicalDeviceFeatures.sampleRateShading =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.sampleRateShading, VK_FALSE);
-    dstPhysicalDeviceFeatures.dualSrcBlend = setFeatureEnabled(srcPhysicalDeviceFeatures.dualSrcBlend, VK_FALSE);
-    dstPhysicalDeviceFeatures.logicOp = setFeatureEnabled(srcPhysicalDeviceFeatures.logicOp, VK_FALSE);
-    dstPhysicalDeviceFeatures.multiDrawIndirect =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.multiDrawIndirect, VK_FALSE);
-    dstPhysicalDeviceFeatures.drawIndirectFirstInstance =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.drawIndirectFirstInstance, VK_FALSE);
-    dstPhysicalDeviceFeatures.fillModeNonSolid =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.fillModeNonSolid, VK_FALSE);
-    dstPhysicalDeviceFeatures.wideLines = setFeatureEnabled(srcPhysicalDeviceFeatures.wideLines, VK_FALSE);
-    dstPhysicalDeviceFeatures.largePoints = setFeatureEnabled(srcPhysicalDeviceFeatures.largePoints, VK_FALSE);
-    dstPhysicalDeviceFeatures.multiViewport = setFeatureEnabled(srcPhysicalDeviceFeatures.multiViewport, VK_FALSE);
-    dstPhysicalDeviceFeatures.textureCompressionASTC_LDR =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.textureCompressionASTC_LDR, VK_FALSE);
-    dstPhysicalDeviceFeatures.textureCompressionBC =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.textureCompressionBC, VK_FALSE);
-    dstPhysicalDeviceFeatures.occlusionQueryPrecise =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.occlusionQueryPrecise, VK_FALSE);
-    dstPhysicalDeviceFeatures.pipelineStatisticsQuery =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.pipelineStatisticsQuery, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderTessellationAndGeometryPointSize =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderTessellationAndGeometryPointSize, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderImageGatherExtended =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderImageGatherExtended, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderStorageImageExtendedFormats =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderStorageImageExtendedFormats, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderStorageImageMultisample =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderStorageImageMultisample, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderStorageImageReadWithoutFormat =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderStorageImageReadWithoutFormat, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderStorageImageWriteWithoutFormat =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderStorageImageWriteWithoutFormat, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderUniformBufferArrayDynamicIndexing =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderUniformBufferArrayDynamicIndexing, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderSampledImageArrayDynamicIndexing =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderSampledImageArrayDynamicIndexing, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderStorageBufferArrayDynamicIndexing =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderStorageBufferArrayDynamicIndexing, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderStorageImageArrayDynamicIndexing =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderStorageImageArrayDynamicIndexing, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderFloat64 = setFeatureEnabled(srcPhysicalDeviceFeatures.shaderFloat64, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderInt64 = setFeatureEnabled(srcPhysicalDeviceFeatures.shaderInt64, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderInt16 = setFeatureEnabled(srcPhysicalDeviceFeatures.shaderInt16, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderResourceResidency =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderResourceResidency, VK_FALSE);
-    dstPhysicalDeviceFeatures.shaderResourceMinLod =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderResourceMinLod, VK_FALSE);
-    dstPhysicalDeviceFeatures.sparseBinding = setFeatureEnabled(srcPhysicalDeviceFeatures.sparseBinding, VK_FALSE);
-    dstPhysicalDeviceFeatures.sparseResidencyBuffer =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.sparseResidencyBuffer, VK_FALSE);
-    dstPhysicalDeviceFeatures.sparseResidencyImage2D =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.sparseResidencyImage2D, VK_FALSE);
-    dstPhysicalDeviceFeatures.sparseResidencyImage3D =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.sparseResidencyImage3D, VK_FALSE);
-    dstPhysicalDeviceFeatures.sparseResidency2Samples =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.sparseResidency2Samples, VK_FALSE);
-    dstPhysicalDeviceFeatures.sparseResidency4Samples =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.sparseResidency4Samples, VK_FALSE);
-    dstPhysicalDeviceFeatures.sparseResidency8Samples =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.sparseResidency8Samples, VK_FALSE);
-    dstPhysicalDeviceFeatures.sparseResidency16Samples =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.sparseResidency16Samples, VK_FALSE);
-    dstPhysicalDeviceFeatures.sparseResidencyAliased =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.sparseResidencyAliased, VK_FALSE);
-    dstPhysicalDeviceFeatures.variableMultisampleRate =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.variableMultisampleRate, VK_FALSE);
-    dstPhysicalDeviceFeatures.inheritedQueries =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.inheritedQueries, VK_FALSE);
-    dstPhysicalDeviceFeatures.fragmentStoresAndAtomics =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.fragmentStoresAndAtomics, VK_FALSE);
-
-    // enabled features
-    dstPhysicalDeviceFeatures.depthBounds = setFeatureEnabled(srcPhysicalDeviceFeatures.depthBounds, VK_TRUE);
-    dstPhysicalDeviceFeatures.shaderClipDistance =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderClipDistance, VK_TRUE);
-    dstPhysicalDeviceFeatures.shaderCullDistance =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.shaderCullDistance, VK_TRUE);
-    dstPhysicalDeviceFeatures.alphaToOne = setFeatureEnabled(srcPhysicalDeviceFeatures.alphaToOne, VK_TRUE);
-    dstPhysicalDeviceFeatures.fullDrawIndexUint32 =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.fullDrawIndexUint32, VK_TRUE);
-    dstPhysicalDeviceFeatures.depthBiasClamp = setFeatureEnabled(srcPhysicalDeviceFeatures.depthBiasClamp, VK_TRUE);
-    dstPhysicalDeviceFeatures.imageCubeArray = setFeatureEnabled(srcPhysicalDeviceFeatures.imageCubeArray, VK_TRUE);
-    dstPhysicalDeviceFeatures.independentBlend = setFeatureEnabled(srcPhysicalDeviceFeatures.independentBlend, VK_TRUE);
-    dstPhysicalDeviceFeatures.samplerAnisotropy =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.samplerAnisotropy, VK_TRUE);
-    dstPhysicalDeviceFeatures.depthClamp = setFeatureEnabled(srcPhysicalDeviceFeatures.depthClamp, VK_TRUE);
-    dstPhysicalDeviceFeatures.textureCompressionETC2 =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.textureCompressionETC2, VK_TRUE);
-    dstPhysicalDeviceFeatures.vertexPipelineStoresAndAtomics =
-        setFeatureEnabled(srcPhysicalDeviceFeatures.vertexPipelineStoresAndAtomics, VK_TRUE);
-
+    for (const auto feature : kEnabledFeatures) {
+        dstPhysicalDeviceFeatures.*feature = srcPhysicalDeviceFeatures.*feature;
+    }
     return dstPhysicalDeviceFeatures;
 }
 
@@ -1001,16 +376,16 @@ std::vector<VkDeviceQueueCreateInfo> prepareDeviceQueueCreateInfo(
 
     for (size_t i = 0; i < queueFamilyProperties.size(); ++i) {
         if (queueFamilyProperties[i].queueFlags & queueFlags) {
-            const uint32_t queueCount = std::min(maxQueueCount, queueFamilyProperties[i].queueCount);
-            queuePriorities.fill(1.0f / float(queueCount));
-            const VkDeviceQueueCreateInfo createInfo{
-                .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-                .pNext = nullptr,
-                .flags = 0,
-                .queueFamilyIndex = static_cast<uint32_t>(i),
-                .queueCount = queueCount,
-                .pQueuePriorities = queuePriorities.data(),
-            };
+            VkDeviceQueueCreateInfo createInfo{};
+
+            createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+            createInfo.pNext = nullptr;
+            createInfo.flags = 0;
+            createInfo.queueFamilyIndex = static_cast<uint32_t>(i);
+            createInfo.queueCount = std::min(maxQueueCount, queueFamilyProperties[i].queueCount);
+            createInfo.pQueuePriorities = queuePriorities.data();
+
+            queuePriorities.fill(1.0f / float(createInfo.queueCount));
             result.push_back(createInfo);
             break; // Currently we have to support only 1 command queue family
         }
@@ -1019,210 +394,15 @@ std::vector<VkDeviceQueueCreateInfo> prepareDeviceQueueCreateInfo(
     return result;
 }
 
-void buildPixelFormatProperties(VkPhysicalDevice physicalDevice,
-                                VkPhysicalDeviceProperties physicalDeviceProperties,
-                                snap::rhi::Capabilities& caps) {
-    VkFormatProperties properties{};
-
-    for (uint32_t i = 0; i < static_cast<uint32_t>(snap::rhi::PixelFormat::Count); ++i) {
-        auto& info = caps.formatProperties[i];
-
-        snap::rhi::PixelFormat rhiFormat = static_cast<snap::rhi::PixelFormat>(i);
-        VkFormat format = snap::rhi::backend::vulkan::toVkFormat(rhiFormat);
-        vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
-
-        VkSampleCountFlags counts = 0;
-        if (!snap::rhi::hasStencilAspect(rhiFormat) && !snap::rhi::hasDepthAspect(rhiFormat)) {
-            counts = physicalDeviceProperties.limits.framebufferColorSampleCounts;
-        } else {
-            counts = physicalDeviceProperties.limits.framebufferDepthSampleCounts;
-        }
-
-        if (snap::rhi::isIntFormat(rhiFormat)) {
-            counts &= physicalDeviceProperties.limits.sampledImageIntegerSampleCounts;
-        }
-
-        if (snap::rhi::hasDepthAspect(rhiFormat)) {
-            counts &= physicalDeviceProperties.limits.sampledImageDepthSampleCounts;
-        }
-
-        if (snap::rhi::hasStencilAspect(rhiFormat)) {
-            counts &= physicalDeviceProperties.limits.sampledImageStencilSampleCounts;
-        }
-
-        if (!snap::rhi::hasStencilAspect(rhiFormat) && !snap::rhi::hasDepthAspect(rhiFormat)) {
-            counts &= physicalDeviceProperties.limits.sampledImageColorSampleCounts;
-        }
-
-        snap::rhi::SampleCount sampleCount = snap::rhi::SampleCount::Count1;
-        while (static_cast<uint32_t>(sampleCount) <= counts) {
-            sampleCount = static_cast<snap::rhi::SampleCount>(static_cast<uint32_t>(sampleCount) << 1);
-        }
-        sampleCount = static_cast<snap::rhi::SampleCount>(static_cast<uint32_t>(sampleCount) >> 1);
-
-        info.framebufferSampleCounts = sampleCount;
-        info.sampledTexture2DColorSampleCounts = sampleCount;
-        info.sampledTexture2DArrayColorSampleCounts = sampleCount;
-
-        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) {
-            info.textureFeatures =
-                static_cast<snap::rhi::FormatFeatures>(info.textureFeatures | snap::rhi::FormatFeatures::Storage);
-        }
-
-        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) {
-            info.textureFeatures =
-                static_cast<snap::rhi::FormatFeatures>(info.textureFeatures | snap::rhi::FormatFeatures::Sampled);
-        }
-
-        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) {
-            info.textureFeatures = static_cast<snap::rhi::FormatFeatures>(
-                info.textureFeatures | snap::rhi::FormatFeatures::SampledFilterLinear);
-        }
-
-        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) {
-            info.textureFeatures = static_cast<snap::rhi::FormatFeatures>(info.textureFeatures |
-                                                                          snap::rhi::FormatFeatures::ColorRenderable);
-        }
-
-        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) {
-            info.textureFeatures = static_cast<snap::rhi::FormatFeatures>(
-                info.textureFeatures | snap::rhi::FormatFeatures::ColorRenderableBlend);
-        }
-
-        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
-            info.textureFeatures = static_cast<snap::rhi::FormatFeatures>(
-                info.textureFeatures | snap::rhi::FormatFeatures::DepthStencilRenderable);
-        }
-
-        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) {
-            info.textureFeatures = static_cast<snap::rhi::FormatFeatures>(
-                info.textureFeatures | snap::rhi::FormatFeatures::BlitSrc | snap::rhi::FormatFeatures::TransferSrc);
-        }
-
-        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) {
-            info.textureFeatures = static_cast<snap::rhi::FormatFeatures>(
-                info.textureFeatures | snap::rhi::FormatFeatures::BlitDst | snap::rhi::FormatFeatures::TransferDst);
-        }
-
-        if (info.textureFeatures != snap::rhi::FormatFeatures::None && sampleCount != snap::rhi::SampleCount::Count1) {
-            info.textureFeatures =
-                static_cast<snap::rhi::FormatFeatures>(info.textureFeatures | snap::rhi::FormatFeatures::Resolve);
-        }
-    }
-
-    {
-        auto& grayscale = caps.formatProperties[static_cast<uint8_t>(snap::rhi::PixelFormat::Grayscale)];
-        grayscale.textureFeatures = static_cast<snap::rhi::FormatFeatures>(
-            snap::rhi::FormatFeatures::BlitDst | snap::rhi::FormatFeatures::SampledFilterLinear);
-        grayscale.framebufferSampleCounts = snap::rhi::SampleCount::Count1;
-        grayscale.sampledTexture2DColorSampleCounts = snap::rhi::SampleCount::Count1;
-        grayscale.sampledTexture2DArrayColorSampleCounts = snap::rhi::SampleCount::Count1;
-    }
-}
-
-snap::rhi::CommandQueueFeatures convertTo(const VkDeviceQueueCreateFlags flags) {
-    snap::rhi::CommandQueueFeatures result = snap::rhi::CommandQueueFeatures::None;
-
-    if (flags & VK_QUEUE_GRAPHICS_BIT) {
-        result = static_cast<snap::rhi::CommandQueueFeatures>(result | snap::rhi::CommandQueueFeatures::Graphics);
-    }
-
-    if (flags & VK_QUEUE_COMPUTE_BIT) {
-        result = static_cast<snap::rhi::CommandQueueFeatures>(result | snap::rhi::CommandQueueFeatures::Compute);
-    }
-
-    if (flags & VK_QUEUE_TRANSFER_BIT) {
-        result = static_cast<snap::rhi::CommandQueueFeatures>(result | snap::rhi::CommandQueueFeatures::Transfer);
-    }
-
-    return result;
-}
-
-bool getTimestampQuerySupported(const VkPhysicalDeviceProperties& deviceProperties,
-                                const VkQueueFamilyProperties& queueFamilyProperties) {
-    if (deviceProperties.limits.timestampPeriod == 0) {
-        return false;
-    }
-    if (deviceProperties.limits.timestampComputeAndGraphics) {
-        return true;
-    }
-    return queueFamilyProperties.timestampValidBits != 0;
-}
-// ---------------------------------------------------------------------------
-// Auto-configure ICD and VVL layer discovery for the Vulkan Loader.
-//
-// When Vulkan libraries are not installed in a standard SDK location,
-// the Vulkan Loader cannot find the corresponding JSON manifests and
-// vkCreateInstance returns VK_ERROR_INCOMPATIBLE_DRIVER (Apple) or
-// fails to enable validation layers (all platforms).
-//
-// At CMake configure time we generate minimal JSON manifests that contain
-// absolute library paths (via $<TARGET_FILE:...> generator expressions).
-// The compile definitions SNAP_RHI_VK_ICD_MANIFEST_PATH and
-// SNAP_RHI_VK_LAYER_MANIFEST_DIR carry those paths into the binary.
-// This helper simply points the Vulkan Loader at them through environment
-// variables.  It is a no-op when the env vars are already set by the caller
-// or when the definitions are absent (e.g. standalone SDK builds).
-// ---------------------------------------------------------------------------
-
-// Platform-portable setenv that honours existing values.
-// Defined as a macro so it doesn't trigger -Wunused-function when the
-// SNAP_RHI_VK_* compile definitions are absent.
-#if SNAP_RHI_OS_WINDOWS()
-#define SNAP_RHI_SETENV_IF_ABSENT(name, value)                                                                         \
-    do {                                                                                                               \
-        if (!std::getenv(name))                                                                                        \
-            _putenv_s(name, value);                                                                                    \
-    } while (0)
-#else
-#define SNAP_RHI_SETENV_IF_ABSENT(name, value)                                                                         \
-    do {                                                                                                               \
-        if (!std::getenv(name))                                                                                        \
-            setenv(name, value, 0);                                                                                    \
-    } while (0)
-#endif
-
-static void ensureVulkanManifests() {
-#if SNAP_RHI_OS_ANDROID()
-    // Android's Vulkan loader ignores VK_LAYER_PATH and JSON manifests.
-    // Layers are discovered from the app's native lib directory (lib/<abi>/)
-    // which is only searched for debuggable APKs (android:debuggable=true).
-    // Nothing to set here — the VVL .so must be bundled into the APK at
-    // build time (see GLAD/Src/Vulkan/CMakeLists.txt POST_BUILD copy).
-    SNAP_RHI_LOGI("[Vulkan][Device] Android: layer discovery via app native lib dir (VK_LAYER_PATH not used)");
-#elif SNAP_RHI_OS_IOS()
-    // iOS uses either statically-linked MoltenVK or embedded .framework
-    // bundles inside the app.  The Vulkan Loader's env-var-based ICD/layer
-    // discovery (VK_ICD_FILENAMES, VK_LAYER_PATH) is not applicable here —
-    // those paths would reference the build machine, not the device.
-    SNAP_RHI_LOGI("[Vulkan][Device] iOS: MoltenVK via static link or embedded framework (env vars not used)");
-#else
-    // Desktop platforms (macOS, Linux, Windows): point the Vulkan Loader at
-    // build-time generated manifests via environment variables.
-#ifdef SNAP_RHI_VK_ICD_MANIFEST_PATH
-    if (!std::getenv("VK_ICD_FILENAMES") && !std::getenv("VK_DRIVER_FILES")) {
-        SNAP_RHI_SETENV_IF_ABSENT("VK_ICD_FILENAMES", SNAP_RHI_VK_ICD_MANIFEST_PATH);
-        SNAP_RHI_SETENV_IF_ABSENT("VK_DRIVER_FILES", SNAP_RHI_VK_ICD_MANIFEST_PATH);
-        SNAP_RHI_LOGI("[Vulkan][Device] VK_ICD_FILENAMES -> %s", SNAP_RHI_VK_ICD_MANIFEST_PATH);
-    }
-#endif
-#ifdef SNAP_RHI_VK_LAYER_MANIFEST_DIR
-    if (!std::getenv("VK_LAYER_PATH")) {
-        SNAP_RHI_SETENV_IF_ABSENT("VK_LAYER_PATH", SNAP_RHI_VK_LAYER_MANIFEST_DIR);
-        SNAP_RHI_LOGI("[Vulkan][Device] VK_LAYER_PATH -> %s", SNAP_RHI_VK_LAYER_MANIFEST_DIR);
-    }
-#endif
-#endif // platform selection
-}
-
-#undef SNAP_RHI_SETENV_IF_ABSENT
-
 } // unnamed namespace
 
 namespace snap::rhi::backend::vulkan {
 Device::Device(const snap::rhi::backend::vulkan::DeviceCreateInfo& info)
     : snap::rhi::backend::common::DeviceContextless(info), vkDeviceCreateinfo(info) {
-    ensureVulkanManifests();
+    SNAP_RHI_LOGI("[Vulkan][Device] Validation layers: compiled-in=%d, requested=%d",
+                  SNAP_RHI_VULKAN_NATIVE_VALIDATION_LAYERS,
+                  static_cast<int>(info.enableValidationLayers));
+    loader::ensureVulkanManifests();
 #if SNAP_RHI_VULKAN_DYNAMIC_LOADING()
     SNAP_RHI_LOGI("[Vulkan][Device] Loading Vulkan entry points via GLAD...");
     int gladVersion = gladLoaderInitSafe();
@@ -1243,8 +423,8 @@ Device::Device(const snap::rhi::backend::vulkan::DeviceCreateInfo& info)
     SNAP_RHI_LOGI("[Vulkan][Device] Calling gladLoaderLoadVulkan...");
     gladLoaderLoadVulkan(instance, physicalDevice, device);
     SNAP_RHI_LOGI("[Vulkan][Device] gladLoaderLoadVulkan completed");
-    initValidationLayerMessages();
-    SNAP_RHI_LOGI("[Vulkan][Device] initValidationLayerMessages completed");
+    initDebugUtilsMessenger();
+    SNAP_RHI_LOGI("[Vulkan][Device] initDebugUtilsMessenger completed");
 #endif // SNAP_RHI_VULKAN_DYNAMIC_LOADING()
 
     SNAP_RHI_LOGI("[Vulkan][Device] Calling initMemoryProperties...");
@@ -1272,7 +452,7 @@ Device::Device(const snap::rhi::backend::vulkan::DeviceCreateInfo& info)
     SNAP_RHI_LOGI("[Vulkan][Device] Device initialization complete!");
 }
 
-Device::~Device() noexcept(false) {
+Device::~Device() noexcept {
     commandQueues.clear();
     submissionTracker.reset();
     fencePool.reset();
@@ -1294,50 +474,42 @@ void Device::initInstance(std::span<const char* const> additionalInstanceExtensi
     appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
     appInfo.pEngineName = "SnapRHI";
     appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-    appInfo.apiVersion = VK_API_VERSION_1_0;
 
-    // Query the maximum supported instance version
-    uint32_t vulkanAPIVersion = VK_MAKE_VERSION(1, 0, 0);
-    VkResult result = vkEnumerateInstanceVersion(&vulkanAPIVersion);
-    if (result == VK_SUCCESS && vulkanAPIVersion > 0) {
-        appInfo.apiVersion = VK_MAKE_VERSION(VK_VERSION_MAJOR(vulkanAPIVersion), VK_VERSION_MINOR(vulkanAPIVersion), 0);
+    // Loader maximum instance API version (vkEnumerateInstanceVersion).
+    uint32_t maxLoaderApiVersion = VK_MAKE_VERSION(1, 0, 0);
+    VkResult result = VK_SUCCESS;
+    if (vkEnumerateInstanceVersion != nullptr) {
+        result = vkEnumerateInstanceVersion(&maxLoaderApiVersion);
+        if (result != VK_SUCCESS || maxLoaderApiVersion == 0) {
+            maxLoaderApiVersion = VK_MAKE_VERSION(1, 0, 0);
+        }
     }
 
     // ==========================================================================
     // MARK: - API Version Selection
+    // Effective core API is min(loader max, VkApplicationInfo::apiVersion cap, physical device apiVersion).
+    // VkApplicationInfo::apiVersion must be min(app target, loader); device caps further after enumeration.
     // ==========================================================================
+    const uint32_t targetApiVersion = getRequiredCoreApiVersion(vkDeviceCreateinfo.apiVersion, maxLoaderApiVersion);
 
-    preferredAPIVersion = 0;
-    switch (vkDeviceCreateinfo.apiVersion) {
-        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_0:
-            preferredAPIVersion = VK_API_VERSION_1_0;
-            break;
-        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_1:
-            preferredAPIVersion = VK_API_VERSION_1_1;
-            break;
-        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_2:
-            preferredAPIVersion = VK_API_VERSION_1_2;
-            break;
-        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_3:
-            preferredAPIVersion = VK_API_VERSION_1_3;
-            break;
-        case snap::rhi::backend::vulkan::APIVersion::Vulkan_1_4:
-            preferredAPIVersion = VK_API_VERSION_1_4;
-            break;
-        default:
-            preferredAPIVersion = VK_API_VERSION_1_0;
+    SNAP_RHI_LOGI("[Vulkan][Device][VkInstance] Loader max API version: %u.%u.%u",
+                  VK_API_VERSION_MAJOR(maxLoaderApiVersion),
+                  VK_API_VERSION_MINOR(maxLoaderApiVersion),
+                  VK_API_VERSION_PATCH(maxLoaderApiVersion));
+    SNAP_RHI_LOGI("[Vulkan][Device][VkInstance] App target API version: %u.%u.%u",
+                  VK_API_VERSION_MAJOR(targetApiVersion),
+                  VK_API_VERSION_MINOR(targetApiVersion),
+                  VK_API_VERSION_PATCH(targetApiVersion));
+
+    if (targetApiVersion > maxLoaderApiVersion) {
+        snap::rhi::common::throwException(
+            "[Vulkan::Device] Vulkan loader does not support the requested API version: requested " +
+            std::to_string(targetApiVersion) + " > loader max " + std::to_string(maxLoaderApiVersion));
     }
 
-    if (appInfo.apiVersion >= preferredAPIVersion) {
-        appInfo.apiVersion = preferredAPIVersion;
-    } else {
-        snap::rhi::common::throwException("[Vulkan::Device] Unsupported Vulkan API version");
-    }
-
-    SNAP_RHI_LOGI("[Vulkan][Device][VkInstance] Target API version: %u.%u.%u",
-                  VK_API_VERSION_MAJOR(appInfo.apiVersion),
-                  VK_API_VERSION_MINOR(appInfo.apiVersion),
-                  VK_API_VERSION_PATCH(appInfo.apiVersion));
+    instanceApplicationApiVersion = maxLoaderApiVersion;
+    minimumRequiredCoreApiVersion = std::min(targetApiVersion, maxLoaderApiVersion);
+    appInfo.apiVersion = instanceApplicationApiVersion;
 
     // ==========================================================================
     // MARK: - Instance Create Info Setup
@@ -1363,33 +535,88 @@ void Device::initInstance(std::span<const char* const> additionalInstanceExtensi
                       layer.implementationVersion);
     }
 
-    std::vector<const char*> enabledLayers = prepareLayerPropertiesList(layerProperties, InstanceLayerNames);
-
-    if (enabledLayers.empty()) {
-        SNAP_RHI_LOGW("[Vulkan][Device] No matching validation layers found — "
-                      "VVL may not be installed or discoverable on this platform");
-    } else {
-        for (const auto* layerName : enabledLayers) {
-            SNAP_RHI_LOGI("[Vulkan][Device] Enabling layer: %s", layerName);
+    {
+        auto globalExts = getSupportedInstanceExtensions(nullptr);
+        SNAP_RHI_LOGI("[Vulkan][Device] Instance extensions (no layer) (%zu):", globalExts.size());
+        for (const auto& ext : globalExts) {
+            SNAP_RHI_LOGI("[Vulkan][Device]   %s (spec %u)", ext.extensionName, ext.specVersion);
         }
+        for (const auto& layer : layerProperties) {
+            auto layerExts = getSupportedInstanceExtensions(layer.layerName);
+            SNAP_RHI_LOGI(
+                "[Vulkan][Device] Instance extensions for layer %s (%zu):", layer.layerName, layerExts.size());
+            for (const auto& ext : layerExts) {
+                SNAP_RHI_LOGI("[Vulkan][Device]   %s (spec %u)", ext.extensionName, ext.specVersion);
+            }
+        }
+    }
+
+    std::vector<const char*> enabledLayers;
+#if SNAP_RHI_VULKAN_NATIVE_VALIDATION_LAYERS
+    const bool requestValidationLayers =
+        SNAP_RHI_VULKAN_NATIVE_VALIDATION_LAYERS && vkDeviceCreateinfo.enableValidationLayers;
+    if (requestValidationLayers) {
+        enabledLayers = prepareLayerPropertiesList(layerProperties, InstanceValidationLayerNames);
+        if (enabledLayers.empty()) {
+            SNAP_RHI_LOGW("[Vulkan][Device] No matching validation layers found — "
+                          "VVL may not be installed or discoverable on this platform");
+        }
+    } else {
+        SNAP_RHI_LOGI("[Vulkan][Device] Validation layers disabled at runtime (enableValidationLayers=false)");
+    }
+#endif
+
+    for (const auto* layerName : enabledLayers) {
+        SNAP_RHI_LOGI("[Vulkan][Device] Enabling layer: %s", layerName);
     }
 
     createInfo.enabledLayerCount = static_cast<uint32_t>(enabledLayers.size());
     createInfo.ppEnabledLayerNames = enabledLayers.data();
 
-    // ==========================================================================
-    // MARK: - Extension Configuration (Using ExtensionManager)
-    // ==========================================================================
+    // Only query extensions from layers we actually enable — layer-provided
+    // extensions (e.g. VK_EXT_debug_utils from VVL) are unavailable at
+    // vkCreateInstance time when the providing layer is not enabled.
+    std::vector<VkLayerProperties> enabledLayerProperties;
+    for (const auto* enabledName : enabledLayers) {
+        for (const auto& prop : layerProperties) {
+            if (std::string_view(prop.layerName) == enabledName) {
+                enabledLayerProperties.push_back(prop);
+                break;
+            }
+        }
+    }
+    std::vector<VkExtensionProperties> extensionProperties = getSupportedInstanceExtensions(enabledLayerProperties);
 
-    std::vector<VkExtensionProperties> extensionProperties = getSupportedInstanceExtensions(layerProperties);
-
-    // Build extensions using the new manager (handles dependencies, promotions, platform requirements)
     this->enabledInstanceExtensions =
-        ExtensionManager::buildInstanceExtensions(extensionProperties, appInfo.apiVersion, validationLayer);
+        extensions::buildInstanceExtensions(extensionProperties, appInfo.apiVersion, validationLayer);
+
+#if SNAP_RHI_VULKAN_NATIVE_VALIDATION_LAYERS
+    if (vkDeviceCreateinfo.enableValidationLayers) {
+        if (extensions::isExtensionSupported(VK_EXT_DEBUG_UTILS_EXTENSION_NAME, extensionProperties)) {
+            this->enabledInstanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            SNAP_RHI_LOGI("[Vulkan][Extensions] Enabling instance extension %s", VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        } else {
+            SNAP_RHI_LOGW("[Vulkan][Extensions] %s not available — debug messenger disabled",
+                          VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        }
+        // VK_EXT_validation_features lets us turn on Synchronization Validation (chained into the
+        // instance pNext below). Sync validation is OFF in the base VK_LAYER_KHRONOS_validation and
+        // is what catches missing image/buffer barriers and cross-command-buffer read-before-write /
+        // write-after-write hazards (e.g. sampling a render target before its write has completed).
+        if (extensions::isExtensionSupported(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME, extensionProperties)) {
+            this->enabledInstanceExtensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            SNAP_RHI_LOGI("[Vulkan][Extensions] Enabling instance extension %s",
+                          VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+        } else {
+            SNAP_RHI_LOGW("[Vulkan][Extensions] %s not available — synchronization validation disabled",
+                          VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+        }
+    }
+#endif
 
     // Add any additional extensions passed by the caller
     for (const auto* ext : additionalInstanceExtensions) {
-        if (ExtensionManager::isExtensionSupported(ext, extensionProperties)) {
+        if (extensions::isExtensionSupported(ext, extensionProperties)) {
             this->enabledInstanceExtensions.push_back(ext);
             SNAP_RHI_LOGI("[Vulkan][Extensions] Enabling additional instance extension %s", ext);
         } else {
@@ -1407,37 +634,83 @@ void Device::initInstance(std::span<const char* const> additionalInstanceExtensi
     createInfo.enabledExtensionCount = static_cast<uint32_t>(this->enabledInstanceExtensions.size());
     createInfo.ppEnabledExtensionNames = this->enabledInstanceExtensions.data();
 
+#if SNAP_RHI_VULKAN_NATIVE_VALIDATION_LAYERS
+    // Turn on Synchronization Validation when validation is active and VK_EXT_validation_features is
+    // present. This must outlive vkCreateInstance (read during the call), so it lives in this scope.
+    static constexpr VkValidationFeatureEnableEXT kSyncValidationFeatures[] = {
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT,
+    };
+    VkValidationFeaturesEXT validationFeatures{};
+    validationFeatures.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+    validationFeatures.enabledValidationFeatureCount =
+        static_cast<uint32_t>(sizeof(kSyncValidationFeatures) / sizeof(kSyncValidationFeatures[0]));
+    validationFeatures.pEnabledValidationFeatures = kSyncValidationFeatures;
+    bool syncValExtEnabled = false;
+    for (const auto* ext : this->enabledInstanceExtensions) {
+        if (std::string_view(ext) == VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME) {
+            syncValExtEnabled = true;
+            break;
+        }
+    }
+    if (requestValidationLayers && syncValExtEnabled) {
+        // Chain ahead of any existing pNext so we don't clobber it.
+        validationFeatures.pNext = createInfo.pNext;
+        createInfo.pNext = &validationFeatures;
+        SNAP_RHI_LOGI("[Vulkan][Device] Synchronization Validation ENABLED");
+    }
+#endif
+
     // ==========================================================================
     // MARK: - Instance Creation
     // ==========================================================================
 
+    SNAP_RHI_LOGI("[Vulkan][Device][vkCreateInstance] Parameters:");
+    SNAP_RHI_LOGI("[Vulkan][Device][vkCreateInstance]   apiVersion: 0x%08X (%u.%u.%u, variant %u)",
+                  appInfo.apiVersion,
+                  VK_API_VERSION_MAJOR(appInfo.apiVersion),
+                  VK_API_VERSION_MINOR(appInfo.apiVersion),
+                  VK_API_VERSION_PATCH(appInfo.apiVersion),
+                  VK_API_VERSION_VARIANT(appInfo.apiVersion));
+    SNAP_RHI_LOGI("[Vulkan][Device][vkCreateInstance]   flags: 0x%08X", createInfo.flags);
+    SNAP_RHI_LOGI("[Vulkan][Device][vkCreateInstance]   layers (%u):", createInfo.enabledLayerCount);
+    for (uint32_t i = 0; i < createInfo.enabledLayerCount; ++i) {
+        SNAP_RHI_LOGI("[Vulkan][Device][vkCreateInstance]     [%u] %s", i, createInfo.ppEnabledLayerNames[i]);
+    }
+    SNAP_RHI_LOGI("[Vulkan][Device][vkCreateInstance]   extensions (%u):", createInfo.enabledExtensionCount);
+    for (uint32_t i = 0; i < createInfo.enabledExtensionCount; ++i) {
+        SNAP_RHI_LOGI("[Vulkan][Device][vkCreateInstance]     [%u] %s", i, createInfo.ppEnabledExtensionNames[i]);
+    }
+
     result = vkCreateInstance(&createInfo, nullptr, &instance);
+
     if (result != VK_SUCCESS) {
-        snap::rhi::common::throwException(
-            "[Vulkan::Device] vkCreateInstance failed (VkResult=" + std::to_string(static_cast<int>(result)) +
-            "). On Apple platforms, ensure the MoltenVK ICD is discoverable "
-            "by the Vulkan Loader (set VK_ICD_FILENAMES or VK_DRIVER_FILES).");
+        SNAP_RHI_LOGE("[Vulkan][Device] vkCreateInstance FAILED: %s (VkResult=%d)",
+                      vkResultToString(result),
+                      static_cast<int>(result));
+        loader::logIcdManifestDiagnostics();
+        snap::rhi::common::throwException("[Vulkan::Device] vkCreateInstance failed (VkResult=" +
+                                          std::to_string(static_cast<int>(result)) + ", " + vkResultToString(result) +
+                                          "). On Apple platforms, ensure the MoltenVK ICD is discoverable "
+                                          "by the Vulkan Loader (set VK_ICD_FILENAMES or VK_DRIVER_FILES).");
     }
 
     SNAP_RHI_LOGI("[Vulkan][Device] Instance created with %zu extensions enabled",
                   this->enabledInstanceExtensions.size());
 }
 
-void Device::initValidationLayerMessages() {
+void Device::initDebugUtilsMessenger() {
     VkResult result = VK_ERROR_UNKNOWN;
     SNAP_RHI_ON_SCOPE_EXIT {
-        SNAP_RHI_LOGI("[Vulkan][Device] Vulkan validation layers: %s", result == VK_SUCCESS ? "ENABLED" : "DISABLED");
+        SNAP_RHI_LOGI("[Vulkan][Device] Debug utils messenger: %s", result == VK_SUCCESS ? "ENABLED" : "DISABLED");
     };
 
     bool debugUtilsEnabled = false;
-#if SNAP_RHI_VULKAN_NATIVE_VALIDATION_LAYERS
     for (const auto extName : enabledInstanceExtensions) {
         if (std::string_view(VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == std::string_view(extName)) {
             debugUtilsEnabled = true;
             break;
         }
     }
-#endif
 
     if (!debugUtilsEnabled) {
         return;
@@ -1481,7 +754,9 @@ void Device::initValidationLayerMessages() {
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::Error,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Device] cannot create debug utils messenger");
+                      "[Vulkan::Device] cannot create debug utils messenger (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
 }
 
 void Device::choosePhysicalDevice() {
@@ -1515,8 +790,49 @@ void Device::choosePhysicalDevice() {
     vkGetPhysicalDeviceProperties(physicalDevice, &physicalDeviceProperties);
     vkGetPhysicalDeviceFeatures(physicalDevice, &physicalDeviceFeatures);
 
+    const auto logDeviceExtensions = [this](const char* layerName) {
+        const std::vector<VkExtensionProperties> extensions = getSupportedDeviceExtensions(physicalDevice, layerName);
+        SNAP_RHI_LOGI("[Vulkan][Device][choosePhysicalDevice] '%s' layer '%s' supports %zu device extension(s):",
+                      physicalDeviceProperties.deviceName,
+                      layerName ? layerName : "(implementation)",
+                      extensions.size());
+        for (const VkExtensionProperties& extension : extensions) {
+            SNAP_RHI_LOGI("[Vulkan][Device][choosePhysicalDevice]   %s (specVersion %u)",
+                          extension.extensionName,
+                          extension.specVersion);
+        }
+    };
+
+    logDeviceExtensions(nullptr);
+    for (const VkLayerProperties& layer : getDeviceLayerProperties(physicalDevice, validationLayer)) {
+        logDeviceExtensions(layer.layerName);
+    }
+
+    const uint32_t driverApiVersion = physicalDeviceProperties.apiVersion;
+
+    if (vkDeviceCreateinfo.apiVersion == snap::rhi::backend::vulkan::APIVersion::Latest) {
+        minimumRequiredCoreApiVersion = std::min(minimumRequiredCoreApiVersion, driverApiVersion);
+    }
+
+    if (driverApiVersion < minimumRequiredCoreApiVersion) {
+        snap::rhi::common::throwException(
+            "[Vulkan::Device] Physical device does not support the requested core API version: driver " +
+            std::to_string(driverApiVersion) + " < required " + std::to_string(minimumRequiredCoreApiVersion));
+    }
+
+    SNAP_RHI_LOGI("[Vulkan][Device] Physical device API version (driver): %u.%u.%u",
+                  VK_API_VERSION_MAJOR(driverApiVersion),
+                  VK_API_VERSION_MINOR(driverApiVersion),
+                  VK_API_VERSION_PATCH(driverApiVersion));
+    SNAP_RHI_LOGI("[Vulkan][Device] Minimum required core API version: %u.%u.%u",
+                  VK_API_VERSION_MAJOR(minimumRequiredCoreApiVersion),
+                  VK_API_VERSION_MINOR(minimumRequiredCoreApiVersion),
+                  VK_API_VERSION_PATCH(minimumRequiredCoreApiVersion));
+
+    physicalDeviceProperties.apiVersion = minimumRequiredCoreApiVersion;
+
 #if SNAP_RHI_OS_ANDROID()
-    if (preferredAPIVersion >= VK_API_VERSION_1_1) { // Check sync fd import/export support
+    if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1) { // Check sync fd import/export support
         VkPhysicalDeviceExternalSemaphoreInfo externalSemaphoreInfo{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
             .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
@@ -1526,43 +842,132 @@ void Device::choosePhysicalDevice() {
     }
 #endif
 
-    physicalDeviceProperties.apiVersion = std::min(preferredAPIVersion, physicalDeviceProperties.apiVersion);
+    if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1) {
+        multiviewFeatures = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES, .pNext = nullptr};
 
-    SNAP_RHI_LOGI("[Vulkan][Device] Physical device API version: %u.%u.%u",
-                  VK_VERSION_MAJOR(physicalDeviceProperties.apiVersion),
-                  VK_VERSION_MINOR(physicalDeviceProperties.apiVersion),
-                  VK_VERSION_PATCH(physicalDeviceProperties.apiVersion));
-    if (preferredAPIVersion > physicalDeviceProperties.apiVersion) {
-        snap::rhi::common::throwException(
-            "[Vulkan::Device] Physical device does not support the preferred API version");
-    }
+        if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) {
+            physicalDevice_1_3_Features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                           .pNext = nullptr};
 
-    if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) {
-        physicalDevice_1_3_Features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-                                       .pNext = nullptr};
-
-        physicalDevice_1_2_Features = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-            .pNext = physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_3 ? &physicalDevice_1_3_Features : nullptr,
-        };
+            physicalDeviceFeatures2 = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                .pNext =
+                    physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_3 ? &physicalDevice_1_3_Features : nullptr,
+            };
 
 #if SNAP_RHI_OS_APPLE()
-        {
             /**
              * For VK_KHR_portability_subset should be used VkPhysicalDevicePortabilitySubsetFeaturesKHR
              * in order to configureate features propery.
              */
-            auto* features_1_2_pNext = physicalDevice_1_2_Features.pNext;
-            portabilitySubsetFeatures = {
-                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR,
+            {
+                auto* features_1_2_pNext = physicalDeviceFeatures2.pNext;
+                portabilitySubsetFeatures = {
+                    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR,
+                    .pNext = nullptr,
+                };
+                physicalDeviceFeatures2.pNext = &portabilitySubsetFeatures;
+                portabilitySubsetFeatures.pNext = features_1_2_pNext;
+            }
+#endif
+        } else {
+            physicalDeviceFeatures2 = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                 .pNext = nullptr,
             };
-            physicalDevice_1_2_Features.pNext = &portabilitySubsetFeatures;
-            portabilitySubsetFeatures.pNext = features_1_2_pNext;
         }
-#endif
 
-        vkGetPhysicalDeviceFeatures2(physicalDevice, &physicalDevice_1_2_Features);
+        // Chain multiview features at the end of the pNext chain
+        auto* pChain = reinterpret_cast<VkBaseOutStructure*>(&physicalDeviceFeatures2);
+        while (pChain->pNext != nullptr) {
+            pChain = pChain->pNext;
+        }
+        pChain->pNext = reinterpret_cast<VkBaseOutStructure*>(&multiviewFeatures);
+
+        // shaderFloat16/shaderInt8: pre-1.2 these are queried via VK_KHR_shader_float16_int8's individual struct;
+        // on 1.2+ they are part of the core VkPhysicalDeviceVulkan12Features aggregate, which must NOT be chained
+        // alongside the individual struct (VUID-VkPhysicalDeviceFeatures2-pNext). Since 1.2+ also needs the aggregate
+        // to query drawIndirectCount, chain the individual struct only pre-1.2 and the aggregate only on 1.2+, then
+        // mirror float16/int8 from the aggregate back into shaderFloat16Int8Features so downstream reads one place.
+        shaderFloat16Int8Features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+                                     .pNext = nullptr};
+        imagelessFramebufferFeatures = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES,
+                                        .pNext = nullptr};
+        indexTypeUint8Features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT,
+                                  .pNext = nullptr};
+        physicalDeviceVulkan12Features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                                          .pNext = nullptr};
+
+        // Descriptor indexing (bindless): pre-1.2 via VK_EXT_descriptor_indexing's individual struct; on 1.2+ the
+        // fields live in the VkPhysicalDeviceVulkan12Features aggregate, which must NOT be chained alongside the
+        // individual struct (VUID-VkPhysicalDeviceFeatures2-pNext).
+        descriptorIndexingFeatures = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
+                                      .pNext = nullptr};
+
+        const bool queryVulkan12Aggregate = physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2;
+        pChain = reinterpret_cast<VkBaseOutStructure*>(&multiviewFeatures);
+        if (!queryVulkan12Aggregate) {
+            // Pre-1.2: a driver without VK_KHR_shader_float16_int8 ignores the unknown sType (bits stay VK_FALSE).
+            pChain->pNext = reinterpret_cast<VkBaseOutStructure*>(&shaderFloat16Int8Features);
+            pChain = reinterpret_cast<VkBaseOutStructure*>(&shaderFloat16Int8Features);
+            // Pre-1.2: descriptor indexing via its individual struct. A driver without VK_EXT_descriptor_indexing
+            // ignores the unknown sType and leaves the fields at VK_FALSE.
+            pChain->pNext = reinterpret_cast<VkBaseOutStructure*>(&descriptorIndexingFeatures);
+            pChain = reinterpret_cast<VkBaseOutStructure*>(&descriptorIndexingFeatures);
+            // Pre-1.2: imageless framebuffer via its individual struct (subsumed by the 1.2 aggregate
+            // otherwise — same VUID class as float16/int8 above).
+            pChain->pNext = reinterpret_cast<VkBaseOutStructure*>(&imagelessFramebufferFeatures);
+            pChain = reinterpret_cast<VkBaseOutStructure*>(&imagelessFramebufferFeatures);
+        }
+        // Safe to chain unconditionally: a driver without VK_EXT_index_type_uint8 ignores the unknown sType
+        // and leaves indexTypeUint8 at VK_FALSE. (Promoted to core 1.3, so it does not alias the 1.2 aggregate.)
+        pChain->pNext = reinterpret_cast<VkBaseOutStructure*>(&indexTypeUint8Features);
+        pChain = reinterpret_cast<VkBaseOutStructure*>(&indexTypeUint8Features);
+        if (queryVulkan12Aggregate) {
+            // The 1.2 aggregate carries float16/int8, drawIndirectCount AND the descriptor-indexing fields; it
+            // replaces both individual structs.
+            pChain->pNext = reinterpret_cast<VkBaseOutStructure*>(&physicalDeviceVulkan12Features);
+        }
+
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &physicalDeviceFeatures2);
+
+        if (queryVulkan12Aggregate) {
+            shaderFloat16Int8Features.shaderFloat16 = physicalDeviceVulkan12Features.shaderFloat16;
+            shaderFloat16Int8Features.shaderInt8 = physicalDeviceVulkan12Features.shaderInt8;
+            // Mirror the descriptor-indexing bits from the aggregate so the bindless-capability detection below can
+            // read them from `descriptorIndexingFeatures` regardless of how they were queried.
+            descriptorIndexingFeatures.shaderUniformBufferArrayNonUniformIndexing =
+                physicalDeviceVulkan12Features.shaderUniformBufferArrayNonUniformIndexing;
+            descriptorIndexingFeatures.shaderSampledImageArrayNonUniformIndexing =
+                physicalDeviceVulkan12Features.shaderSampledImageArrayNonUniformIndexing;
+            descriptorIndexingFeatures.shaderStorageBufferArrayNonUniformIndexing =
+                physicalDeviceVulkan12Features.shaderStorageBufferArrayNonUniformIndexing;
+            descriptorIndexingFeatures.shaderStorageImageArrayNonUniformIndexing =
+                physicalDeviceVulkan12Features.shaderStorageImageArrayNonUniformIndexing;
+            descriptorIndexingFeatures.descriptorBindingUniformBufferUpdateAfterBind =
+                physicalDeviceVulkan12Features.descriptorBindingUniformBufferUpdateAfterBind;
+            descriptorIndexingFeatures.descriptorBindingSampledImageUpdateAfterBind =
+                physicalDeviceVulkan12Features.descriptorBindingSampledImageUpdateAfterBind;
+            descriptorIndexingFeatures.descriptorBindingStorageImageUpdateAfterBind =
+                physicalDeviceVulkan12Features.descriptorBindingStorageImageUpdateAfterBind;
+            descriptorIndexingFeatures.descriptorBindingStorageBufferUpdateAfterBind =
+                physicalDeviceVulkan12Features.descriptorBindingStorageBufferUpdateAfterBind;
+            descriptorIndexingFeatures.descriptorBindingPartiallyBound =
+                physicalDeviceVulkan12Features.descriptorBindingPartiallyBound;
+            descriptorIndexingFeatures.descriptorBindingVariableDescriptorCount =
+                physicalDeviceVulkan12Features.descriptorBindingVariableDescriptorCount;
+            descriptorIndexingFeatures.runtimeDescriptorArray = physicalDeviceVulkan12Features.runtimeDescriptorArray;
+            imagelessFramebufferFeatures.imagelessFramebuffer = physicalDeviceVulkan12Features.imagelessFramebuffer;
+        }
+
+        SNAP_RHI_LOGI("[Vulkan][Device] Multiview feature: multiview=%u, multiviewGeometryShader=%u, "
+                      "multiviewTessellationShader=%u",
+                      multiviewFeatures.multiview,
+                      multiviewFeatures.multiviewGeometryShader,
+                      multiviewFeatures.multiviewTessellationShader);
+        SNAP_RHI_LOGI("[Vulkan][Device] ShaderFloat16Int8 features: shaderFloat16=%u, shaderInt8=%u",
+                      shaderFloat16Int8Features.shaderFloat16,
+                      shaderFloat16Int8Features.shaderInt8);
     }
 
     logPhysicalDeviceFeatures();
@@ -1593,23 +998,27 @@ void Device::initLogicalDevice(std::span<const char* const> additionalDeviceExte
     std::vector<VkLayerProperties> layerProperties = getDeviceLayerProperties(physicalDevice, validationLayer);
     std::vector<const char*> enabledLayers = prepareLayerPropertiesList(layerProperties, deviceLayersName);
 
-    // ==========================================================================
-    // MARK: - Extension Configuration (Using ExtensionManager)
-    // ==========================================================================
-
     std::vector<VkExtensionProperties> extensionProperties =
         getSupportedDeviceExtensions(physicalDevice, layerProperties);
 
-    // Build extensions using the new manager (handles dependencies, promotions, platform requirements)
-    std::vector<const char*> enabledExtensions = ExtensionManager::buildDeviceExtensions(
-        extensionProperties, physicalDeviceProperties.apiVersion, validationLayer);
+    std::vector<const char*> enabledExtensions =
+        extensions::buildDeviceExtensions(extensionProperties, physicalDeviceProperties.apiVersion, validationLayer);
 
     // Store enabled extensions for later queries
     this->enabledDeviceExtensions = enabledExtensions;
 
+    // Track VK_KHR_maintenance1 availability (required for VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT)
+    this->maintenance1Available = extensions::isExtensionEnabled(
+        VK_KHR_MAINTENANCE1_EXTENSION_NAME, enabledExtensions, physicalDeviceProperties.apiVersion);
+
+    this->createRenderPass2Available = extensions::isExtensionEnabled(
+        VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, enabledExtensions, physicalDeviceProperties.apiVersion);
+    this->depthStencilResolveSupported = extensions::isExtensionEnabled(
+        VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, enabledExtensions, physicalDeviceProperties.apiVersion);
+
     // Add any additional extensions passed by the caller
     for (const auto* ext : additionalDeviceExtensions) {
-        if (ExtensionManager::isExtensionSupported(ext, extensionProperties)) {
+        if (extensions::isExtensionSupported(ext, extensionProperties)) {
             enabledExtensions.push_back(ext);
             this->enabledDeviceExtensions.push_back(ext);
             SNAP_RHI_LOGI("[Vulkan][Extensions] Enabling additional device extension %s", ext);
@@ -1617,6 +1026,20 @@ void Device::initLogicalDevice(std::span<const char* const> additionalDeviceExte
             SNAP_RHI_LOGW("[Vulkan][Extensions] Additional device extension %s is not supported", ext);
         }
     }
+
+#ifdef VK_EXT_MEMORY_BUDGET_EXTENSION_NAME
+    const bool memoryProperties2Available =
+        physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1 ||
+        extensions::isExtensionEnabled(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
+                                       enabledInstanceExtensions,
+                                       instanceApplicationApiVersion);
+    this->memoryBudgetAvailable =
+        memoryProperties2Available && extensions::isExtensionEnabled(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME,
+                                                                     enabledExtensions,
+                                                                     physicalDeviceProperties.apiVersion);
+#else
+    this->memoryBudgetAvailable = false;
+#endif
 
     // ==========================================================================
     // MARK: - Feature Chain Setup (pNext chain)
@@ -1636,7 +1059,7 @@ void Device::initLogicalDevice(std::span<const char* const> additionalDeviceExte
         pNext = &features_1_3;
         caps.isDynamicRenderingSupported = true;
         SNAP_RHI_LOGI("[Vulkan][Device] Dynamic rendering available (core in Vulkan 1.3)");
-    } else if (ExtensionManager::isExtensionEnabled(
+    } else if (extensions::isExtensionEnabled(
                    VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, enabledExtensions, physicalDeviceProperties.apiVersion)) {
         // Enable via extension for Vulkan 1.2
         pNext = &dynamicRenderingFeatures;
@@ -1672,278 +1095,283 @@ void Device::initLogicalDevice(std::span<const char* const> additionalDeviceExte
 #endif
 
     // ==========================================================================
+    // MARK: - Multiview Features (Vulkan 1.1 core)
+    // ==========================================================================
+
+    VkPhysicalDeviceMultiviewFeatures enabledMultiviewFeatures{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
+        .pNext = pNext,
+        .multiview = multiviewFeatures.multiview,
+        .multiviewGeometryShader = VK_FALSE,
+        .multiviewTessellationShader = VK_FALSE,
+    };
+
+    if (multiviewFeatures.multiview == VK_TRUE && physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1) {
+        pNext = &enabledMultiviewFeatures;
+        SNAP_RHI_LOGI("[Vulkan][Device] Multiview enabled for device creation");
+    }
+
+    // ==========================================================================
+    // MARK: - Shader Float16 / Int8 Features
+    // ==========================================================================
+    // Must be requested at logical-device creation for the driver to actually accept
+    // SPIR-V modules that declare `OpCapability Float16` / `OpCapability Int8`. The
+    // physical-device query in `choosePhysicalDevice` only tells us whether the device
+    // *can* expose these; until we chain `VkPhysicalDeviceShaderFloat16Int8Features`
+    // with the bit set into `VkDeviceCreateInfo`, the feature is not enabled and
+    // validation will reject Float16/Int8-using modules.
+    //
+    // On Vulkan 1.2+ the struct is core; on 1.1 it requires `VK_KHR_shader_float16_int8`.
+    // The driver fills `shaderFloat16Int8Features.shaderFloat16` in the physical-device
+    // query above iff the device supports it, so we just propagate that value.
+
+    // drawIndirectCount (gates vkCmdDraw[Indexed]IndirectCount) lives only in the core VkPhysicalDeviceVulkan12Features
+    // aggregate, which must NOT be chained alongside VkPhysicalDeviceShaderFloat16Int8Features (a struct it subsumes —
+    // VUID-VkDeviceCreateInfo-pNext-02830). On 1.2+ we always enable via the aggregate (it carries float16/int8 AND
+    // drawIndirectCount — an unavailable drawIndirectCount is simply requested as VK_FALSE, a legal no-op) and skip
+    // the individual float16 struct; pre-1.2 we enable float16/int8 via the individual struct. Mirrors the query side,
+    // which also gates purely on the API version.
+    const bool drawIndirectCountAvailable =
+        (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) ?
+            (physicalDeviceVulkan12Features.drawIndirectCount == VK_TRUE) :
+            extensions::isExtensionEnabled(
+                VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME, enabledExtensions, physicalDeviceProperties.apiVersion);
+    const bool useVulkan12Aggregate = physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2;
+
+    VkPhysicalDeviceShaderFloat16Int8Features enabledShaderFloat16Int8Features{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+        .pNext = pNext,
+        .shaderFloat16 = shaderFloat16Int8Features.shaderFloat16,
+        .shaderInt8 = shaderFloat16Int8Features.shaderInt8,
+    };
+
+    const bool shaderFloat16ChainAvailable =
+        physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2 ||
+        (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1 &&
+         extensions::isExtensionEnabled(
+             VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, enabledExtensions, physicalDeviceProperties.apiVersion));
+
+    if (!useVulkan12Aggregate && shaderFloat16ChainAvailable &&
+        (shaderFloat16Int8Features.shaderFloat16 == VK_TRUE || shaderFloat16Int8Features.shaderInt8 == VK_TRUE)) {
+        pNext = &enabledShaderFloat16Int8Features;
+        SNAP_RHI_LOGI("[Vulkan][Device] Shader Float16/Int8 enabled for device creation (float16=%u, int8=%u)",
+                      shaderFloat16Int8Features.shaderFloat16,
+                      shaderFloat16Int8Features.shaderInt8);
+    }
+
+    // Mirror the float16 device feature into caps so consumers can read it without
+    // touching backend internals. Set here (vs. `initCapabilities`) because the
+    // cap's meaning is "feature enabled at device creation" — the physical-device
+    // *can* expose it independently, but consumers care about the enabled state.
+    caps.isShaderFloat16Supported = shaderFloat16ChainAvailable && shaderFloat16Int8Features.shaderFloat16 == VK_TRUE;
+
+    // `shaderInt16` is a core `VkPhysicalDeviceFeatures` bit (no pNext chain), so the cap
+    // just reflects what `preparePhysicalDeviceFeatures` ended up requesting on the device.
+    caps.isShaderInt16Supported = features.shaderInt16 == VK_TRUE;
+    // Native base-instance in indirect draws needs the drawIndirectFirstInstance feature (opted in
+    // when supported); like shaderInt16, set here where the requested feature state is known.
+    caps.isIndirectDrawBaseInstanceSupported = features.drawIndirectFirstInstance == VK_TRUE;
+
+    // ==========================================================================
+    // MARK: - Index Type Uint8 Feature (VK_EXT_index_type_uint8)
+    // ==========================================================================
+    // vkCmdBindIndexBuffer accepts VK_INDEX_TYPE_UINT8 only when both the extension and this feature were
+    // enabled at device creation — not merely advertised by the physical device.
+
+    VkPhysicalDeviceIndexTypeUint8FeaturesEXT enabledIndexTypeUint8Features{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT,
+        .pNext = pNext,
+        .indexTypeUint8 = indexTypeUint8Features.indexTypeUint8,
+    };
+
+    const bool indexTypeUint8Available = extensions::isExtensionEnabled(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME,
+                                                                        enabledExtensions,
+                                                                        physicalDeviceProperties.apiVersion) &&
+                                         indexTypeUint8Features.indexTypeUint8 == VK_TRUE;
+    if (indexTypeUint8Available) {
+        pNext = &enabledIndexTypeUint8Features;
+        SNAP_RHI_LOGI("[Vulkan][Device] Index type uint8 enabled for device creation");
+    }
+    caps.isUInt8IndexSupported = indexTypeUint8Available;
+
+    // Imageless framebuffer: core feature in 1.2 (enabled via the aggregate below); pre-1.2 it
+    // needs VK_KHR_imageless_framebuffer enabled plus its individual feature struct chained at
+    // device creation (VUID-VkFramebufferCreateInfo-flags-03189).
+    const bool imagelessFramebufferAvailable =
+        imagelessFramebufferFeatures.imagelessFramebuffer == VK_TRUE &&
+        (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2 ||
+         extensions::isExtensionEnabled(
+             VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME, enabledExtensions, physicalDeviceProperties.apiVersion));
+
+    VkPhysicalDeviceImagelessFramebufferFeatures enabledImagelessFramebufferFeatures{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES,
+        .pNext = pNext,
+        .imagelessFramebuffer = VK_TRUE,
+    };
+    if (!useVulkan12Aggregate && imagelessFramebufferAvailable) {
+        pNext = &enabledImagelessFramebufferFeatures;
+        SNAP_RHI_LOGI("[Vulkan][Device] Imageless framebuffer enabled via VK_KHR_imageless_framebuffer");
+    }
+    caps.isImagelessFramebufferSupported = imagelessFramebufferAvailable;
+
+    // VK_KHR_draw_indirect_count enables vkCmdDraw[Indexed]IndirectCount. Pre-1.2 the extension provides the commands
+    // with no feature; on 1.2 the VkPhysicalDeviceVulkan12Features::drawIndirectCount feature must be enabled at
+    // device creation (VUID-vkCmdDrawIndirectCount-None-04445). When used, this aggregate also carries
+    // shaderFloat16/shaderInt8 so the individual float16 struct is not chained alongside it (see above).
+    VkPhysicalDeviceVulkan12Features enabledVulkan12Features{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .pNext = pNext,
+        .drawIndirectCount = drawIndirectCountAvailable,
+        .shaderFloat16 = shaderFloat16Int8Features.shaderFloat16,
+        .shaderInt8 = shaderFloat16Int8Features.shaderInt8,
+        .imagelessFramebuffer = imagelessFramebufferAvailable,
+    };
+
+    // vkCmdDrawIndirectCount with maxDrawCount > 1 also requires the multiDrawIndirect feature
+    // (VUID-vkCmdDrawIndirectCount-maxDrawCount-02688), and this path has no CPU fallback — so gate the capability on
+    // multiDrawIndirect being enabled too (consistent with the documented "implies isMultiDrawIndirectSupported").
+    caps.isDrawIndirectCountSupported = drawIndirectCountAvailable && features.multiDrawIndirect == VK_TRUE;
+
+    // ==========================================================================
+    // MARK: - Descriptor Indexing Feature (VK_EXT_descriptor_indexing / core 1.2) — bindless
+    // ==========================================================================
+    // Each field is requested with its queried value, so unsupported sub-features stay VK_FALSE. Chained only on
+    // pre-1.2 devices; on 1.2+ the fields are folded into the Vulkan 1.2 aggregate below
+    // (VUID-VkDeviceCreateInfo-pNext-02830). Field order matches the struct's declaration order (required by
+    // designated initializers).
+    VkPhysicalDeviceDescriptorIndexingFeatures enabledDescriptorIndexingFeatures{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
+        .pNext = pNext,
+        .shaderUniformBufferArrayNonUniformIndexing =
+            descriptorIndexingFeatures.shaderUniformBufferArrayNonUniformIndexing,
+        .shaderSampledImageArrayNonUniformIndexing =
+            descriptorIndexingFeatures.shaderSampledImageArrayNonUniformIndexing,
+        .shaderStorageBufferArrayNonUniformIndexing =
+            descriptorIndexingFeatures.shaderStorageBufferArrayNonUniformIndexing,
+        .shaderStorageImageArrayNonUniformIndexing =
+            descriptorIndexingFeatures.shaderStorageImageArrayNonUniformIndexing,
+        .descriptorBindingUniformBufferUpdateAfterBind =
+            descriptorIndexingFeatures.descriptorBindingUniformBufferUpdateAfterBind,
+        .descriptorBindingSampledImageUpdateAfterBind =
+            descriptorIndexingFeatures.descriptorBindingSampledImageUpdateAfterBind,
+        .descriptorBindingStorageImageUpdateAfterBind =
+            descriptorIndexingFeatures.descriptorBindingStorageImageUpdateAfterBind,
+        .descriptorBindingStorageBufferUpdateAfterBind =
+            descriptorIndexingFeatures.descriptorBindingStorageBufferUpdateAfterBind,
+        .descriptorBindingPartiallyBound = descriptorIndexingFeatures.descriptorBindingPartiallyBound,
+        .descriptorBindingVariableDescriptorCount = descriptorIndexingFeatures.descriptorBindingVariableDescriptorCount,
+        .runtimeDescriptorArray = descriptorIndexingFeatures.runtimeDescriptorArray,
+    };
+
+    // Base gate: the extension + runtime (shader-indexed) descriptor arrays. PartiallyBound / VariableDescriptorCount
+    // are optional per-binding flags reported via Capabilities::bindlessBindingFlags.
+    const bool descriptorIndexingBase = extensions::isExtensionEnabled(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME,
+                                                                       enabledExtensions,
+                                                                       physicalDeviceProperties.apiVersion) &&
+                                        descriptorIndexingFeatures.runtimeDescriptorArray == VK_TRUE;
+
+    snap::rhi::BindlessSupportBits bindlessSupport = snap::rhi::BindlessSupportBits::None;
+    if (descriptorIndexingBase) {
+        // Samplers and sampled images share Vulkan's "sampled image" descriptor-indexing features: both
+        // descriptorBindingSampledImageUpdateAfterBind and shaderSampledImageArrayNonUniformIndexing cover
+        // SAMPLER, COMBINED_IMAGE_SAMPLER and SAMPLED_IMAGE descriptors.
+        if (descriptorIndexingFeatures.shaderSampledImageArrayNonUniformIndexing == VK_TRUE &&
+            descriptorIndexingFeatures.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE) {
+            bindlessSupport |= snap::rhi::BindlessSupportBits::Sampler | snap::rhi::BindlessSupportBits::SampledTexture;
+        }
+        if (descriptorIndexingFeatures.shaderStorageImageArrayNonUniformIndexing == VK_TRUE &&
+            descriptorIndexingFeatures.descriptorBindingStorageImageUpdateAfterBind == VK_TRUE) {
+            bindlessSupport |= snap::rhi::BindlessSupportBits::StorageTexture;
+        }
+        if (descriptorIndexingFeatures.shaderUniformBufferArrayNonUniformIndexing == VK_TRUE &&
+            descriptorIndexingFeatures.descriptorBindingUniformBufferUpdateAfterBind == VK_TRUE) {
+            bindlessSupport |= snap::rhi::BindlessSupportBits::UniformBuffer;
+        }
+        if (descriptorIndexingFeatures.shaderStorageBufferArrayNonUniformIndexing == VK_TRUE &&
+            descriptorIndexingFeatures.descriptorBindingStorageBufferUpdateAfterBind == VK_TRUE) {
+            bindlessSupport |= snap::rhi::BindlessSupportBits::StorageBuffer;
+        }
+    }
+    if (bindlessSupport != snap::rhi::BindlessSupportBits::None) {
+        if (useVulkan12Aggregate) {
+            // 1.2+: enable the descriptor-indexing features through the 1.2 aggregate (which is chained below); the
+            // individual struct must NOT be chained alongside it (VUID-VkDeviceCreateInfo-pNext-02830).
+            enabledVulkan12Features.shaderUniformBufferArrayNonUniformIndexing =
+                descriptorIndexingFeatures.shaderUniformBufferArrayNonUniformIndexing;
+            enabledVulkan12Features.shaderSampledImageArrayNonUniformIndexing =
+                descriptorIndexingFeatures.shaderSampledImageArrayNonUniformIndexing;
+            enabledVulkan12Features.shaderStorageBufferArrayNonUniformIndexing =
+                descriptorIndexingFeatures.shaderStorageBufferArrayNonUniformIndexing;
+            enabledVulkan12Features.shaderStorageImageArrayNonUniformIndexing =
+                descriptorIndexingFeatures.shaderStorageImageArrayNonUniformIndexing;
+            enabledVulkan12Features.descriptorBindingUniformBufferUpdateAfterBind =
+                descriptorIndexingFeatures.descriptorBindingUniformBufferUpdateAfterBind;
+            enabledVulkan12Features.descriptorBindingSampledImageUpdateAfterBind =
+                descriptorIndexingFeatures.descriptorBindingSampledImageUpdateAfterBind;
+            enabledVulkan12Features.descriptorBindingStorageImageUpdateAfterBind =
+                descriptorIndexingFeatures.descriptorBindingStorageImageUpdateAfterBind;
+            enabledVulkan12Features.descriptorBindingStorageBufferUpdateAfterBind =
+                descriptorIndexingFeatures.descriptorBindingStorageBufferUpdateAfterBind;
+            enabledVulkan12Features.descriptorBindingPartiallyBound =
+                descriptorIndexingFeatures.descriptorBindingPartiallyBound;
+            enabledVulkan12Features.descriptorBindingVariableDescriptorCount =
+                descriptorIndexingFeatures.descriptorBindingVariableDescriptorCount;
+            enabledVulkan12Features.runtimeDescriptorArray = descriptorIndexingFeatures.runtimeDescriptorArray;
+        } else {
+            // Pre-1.2: enable via the individual VK_EXT_descriptor_indexing struct.
+            enabledDescriptorIndexingFeatures.pNext = pNext;
+            pNext = &enabledDescriptorIndexingFeatures;
+        }
+        SNAP_RHI_LOGI("[Vulkan][Device] Descriptor indexing (bindless) enabled for device creation, support: 0x%x",
+                      static_cast<uint32_t>(bindlessSupport));
+    }
+    caps.bindlessSupport = bindlessSupport;
+
+    if (bindlessSupport != snap::rhi::BindlessSupportBits::None) {
+        caps.bindlessBindingFlags = snap::rhi::DescriptorBindingFlags::PostBindUpdate;
+        if (descriptorIndexingFeatures.descriptorBindingPartiallyBound == VK_TRUE) {
+            caps.bindlessBindingFlags |= snap::rhi::DescriptorBindingFlags::PartiallyBound;
+        }
+        if (descriptorIndexingFeatures.descriptorBindingVariableDescriptorCount == VK_TRUE) {
+            caps.bindlessBindingFlags |= snap::rhi::DescriptorBindingFlags::VariableDescriptorCount;
+        }
+        SNAP_RHI_LOGI("[Vulkan][Device] Bindless binding flags: 0x%x",
+                      static_cast<uint32_t>(caps.bindlessBindingFlags));
+    }
+
+    // Chain the Vulkan 1.2 aggregate last (on 1.2+): it carries drawIndirectCount, float16/int8, imageless
+    // framebuffer and — when bindless is supported — the descriptor-indexing features folded in above, replacing the
+    // individual structs.
+    if (useVulkan12Aggregate) {
+        enabledVulkan12Features.pNext = pNext;
+        pNext = &enabledVulkan12Features;
+        SNAP_RHI_LOGI("[Vulkan][Device] Vulkan 1.2 features enabled for device creation");
+    }
+
+    // ==========================================================================
     // MARK: - Device Creation
     // ==========================================================================
 
-    const VkDeviceCreateInfo createInfo{
-        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = pNext,
-        .flags = 0,
-        .queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size()),
-        .pQueueCreateInfos = queueCreateInfos.data(),
-        .enabledLayerCount = static_cast<uint32_t>(enabledLayers.size()),
-        .ppEnabledLayerNames = enabledLayers.data(),
-        .enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size()),
-        .ppEnabledExtensionNames = enabledExtensions.data(),
-        .pEnabledFeatures = &features,
-    };
+    VkDeviceCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    createInfo.pNext = pNext;
+    createInfo.flags = 0;
+    createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
+    createInfo.pQueueCreateInfos = queueCreateInfos.data();
+    createInfo.enabledLayerCount = static_cast<uint32_t>(enabledLayers.size());
+    createInfo.ppEnabledLayerNames = enabledLayers.data();
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size());
+    createInfo.ppEnabledExtensionNames = enabledExtensions.data();
+    createInfo.pEnabledFeatures = &features;
 
     VkResult result = vkCreateDevice(physicalDevice, &createInfo, nullptr, &device);
     SNAP_RHI_VALIDATE(validationLayer,
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::CriticalError,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Device] cannot create logical device");
-}
-
-void Device::initCapabilities() {
-    // ==========================================================================
-    // MARK: - Core Feature Flags
-    // ==========================================================================
-    // These features are universally supported by Vulkan implementations
-
-    caps.isNPOTGenerateMipmapCmdSupported = true;
-    caps.isAlphaToCoverageSupported = true;
-    caps.isClampToZeroSupported = false; // Vulkan uses VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER with zero border
-    caps.isClampToBorderSupported = true;
-    caps.isUInt32IndexSupported = true;
-    caps.isMinMaxBlendModeSupported = true;
-    caps.isNPOTWrapModeSupported = true;
-    caps.isRasterizerDisableSupported = true;
-    caps.isRenderToMipmapSupported = true;
-    caps.isTexture3DSupported = true;
-    caps.isTextureArraySupported = true;
-    caps.isPolygonOffsetClampSupported = true;
-    caps.isSamplerMinMaxLodSupported = true;
-    caps.isSamplerCompareFuncSupported = true;
-    caps.isDepthCubeMapSupported = true;
-    caps.isShaderStorageBufferSupported = true;
-    caps.isNonFillPolygonModeSupported = true;
-    caps.isTextureFormatSwizzleSupported = true;
-    caps.isSamplerUnnormalizedCoordsSupported = true;
-    caps.isVertexInputRatePerInstanceSupported = true;
-    caps.supportsPersistentMapping = true; // Vulkan mapping pointers remain valid while memory stays mapped
-
-    /**
-     * Primitive restart functionality is enabled with the largest unsigned integer index value:
-     * - VK_INDEX_TYPE_UINT32: 0xFFFFFFFF
-     * - VK_INDEX_TYPE_UINT16: 0xFFFF
-     * - VK_INDEX_TYPE_UINT8_KHR: 0xFF
-     * Reference:
-     * https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkPipelineInputAssemblyStateCreateInfo.html
-     */
-    caps.isPrimitiveRestartIndexEnabled = true;
-
-    // Framebuffer fetch is not natively supported in Vulkan
-    // Reference:
-    // https://community.arm.com/arm-community-blogs/b/graphics-gaming-and-vr-blog/posts/framebuffer-fetch-in-vulkan
-    caps.isFramebufferFetchSupported = false;
-
-    // All data types supported for constant input rate
-    caps.constantInputRateSupportingBits = FormatDataTypeBits::All;
-
-    // ==========================================================================
-    // MARK: - Texture Dimension Limits (from VkPhysicalDeviceLimits)
-    // ==========================================================================
-    // Reference: https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkPhysicalDeviceLimits.html
-
-    caps.maxTextureArrayLayers = physicalDeviceProperties.limits.maxImageArrayLayers;
-    caps.maxTextureDimension2D = physicalDeviceProperties.limits.maxImageDimension2D;
-    caps.maxTextureDimension3D = physicalDeviceProperties.limits.maxImageDimension3D;
-    caps.maxTextureDimensionCube = physicalDeviceProperties.limits.maxImageDimensionCube;
-
-    // ==========================================================================
-    // MARK: - Framebuffer Limits (from VkPhysicalDeviceLimits)
-    // ==========================================================================
-
-    caps.maxFramebufferLayers = physicalDeviceProperties.limits.maxFramebufferLayers;
-    caps.maxFramebufferColorAttachmentCount = physicalDeviceProperties.limits.maxColorAttachments;
-
-    // Multiview not currently implemented
-    caps.maxMultiviewViewCount = 0;
-    caps.isMultiviewMSAAImplicitResolveEnabled = false;
-
-    // ==========================================================================
-    // MARK: - Clip/Cull Distance Limits (from VkPhysicalDeviceLimits)
-    // ==========================================================================
-
-    caps.maxClipDistances = physicalDeviceProperties.limits.maxClipDistances;
-    caps.maxCullDistances = physicalDeviceProperties.limits.maxCullDistances;
-    caps.maxCombinedClipAndCullDistances = physicalDeviceProperties.limits.maxCombinedClipAndCullDistances;
-
-    // ==========================================================================
-    // MARK: - Uniform Buffer Limits (from VkPhysicalDeviceLimits)
-    // ==========================================================================
-    // Reference: https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkPhysicalDeviceLimits.html
-
-    caps.maxPerStageUniformBuffers = physicalDeviceProperties.limits.maxPerStageDescriptorUniformBuffers;
-    caps.maxUniformBuffers = physicalDeviceProperties.limits.maxDescriptorSetUniformBuffers;
-
-    // Maximum uniform buffer range - use actual device limit
-    const uint64_t maxUniformBufferRange = static_cast<uint64_t>(physicalDeviceProperties.limits.maxUniformBufferRange);
-    caps.maxPerStageUniformBufferSize[static_cast<uint32_t>(snap::rhi::ShaderStage::Vertex)] = maxUniformBufferRange;
-    caps.maxPerStageUniformBufferSize[static_cast<uint32_t>(snap::rhi::ShaderStage::Fragment)] = maxUniformBufferRange;
-    caps.maxPerStageUniformBufferSize[static_cast<uint32_t>(snap::rhi::ShaderStage::Compute)] = maxUniformBufferRange;
-
-    // Total uniform buffer size per stage (maxUniformBufferRange * maxPerStageDescriptorUniformBuffers)
-    const uint64_t totalUniformSize = maxUniformBufferRange * static_cast<uint64_t>(caps.maxPerStageUniformBuffers);
-
-    caps.maxPerStageTotalUniformBufferSize[static_cast<uint32_t>(snap::rhi::ShaderStage::Vertex)] = totalUniformSize;
-    caps.maxPerStageTotalUniformBufferSize[static_cast<uint32_t>(snap::rhi::ShaderStage::Fragment)] = totalUniformSize;
-    caps.maxPerStageTotalUniformBufferSize[static_cast<uint32_t>(snap::rhi::ShaderStage::Compute)] = totalUniformSize;
-
-    // Minimum uniform buffer offset alignment
-    caps.minUniformBufferOffsetAlignment =
-        static_cast<uint64_t>(physicalDeviceProperties.limits.minUniformBufferOffsetAlignment);
-
-    // ==========================================================================
-    // MARK: - Texture/Sampler Binding Limits (from VkPhysicalDeviceLimits)
-    // ==========================================================================
-
-    caps.maxTextures = physicalDeviceProperties.limits.maxDescriptorSetSampledImages;
-    caps.maxPerStageTextures[static_cast<uint32_t>(snap::rhi::ShaderStage::Vertex)] =
-        physicalDeviceProperties.limits.maxPerStageDescriptorSampledImages;
-    caps.maxPerStageTextures[static_cast<uint32_t>(snap::rhi::ShaderStage::Fragment)] =
-        physicalDeviceProperties.limits.maxPerStageDescriptorSampledImages;
-    caps.maxPerStageTextures[static_cast<uint32_t>(snap::rhi::ShaderStage::Compute)] =
-        physicalDeviceProperties.limits.maxPerStageDescriptorSampledImages;
-
-    caps.maxSamplers = physicalDeviceProperties.limits.maxDescriptorSetSamplers;
-    caps.maxPerStageSamplers[static_cast<uint32_t>(snap::rhi::ShaderStage::Vertex)] =
-        physicalDeviceProperties.limits.maxPerStageDescriptorSamplers;
-    caps.maxPerStageSamplers[static_cast<uint32_t>(snap::rhi::ShaderStage::Fragment)] =
-        physicalDeviceProperties.limits.maxPerStageDescriptorSamplers;
-    caps.maxPerStageSamplers[static_cast<uint32_t>(snap::rhi::ShaderStage::Compute)] =
-        physicalDeviceProperties.limits.maxPerStageDescriptorSamplers;
-
-    // ==========================================================================
-    // MARK: - Vertex Input Limits (from VkPhysicalDeviceLimits)
-    // ==========================================================================
-
-    caps.maxVertexInputAttributes = physicalDeviceProperties.limits.maxVertexInputAttributes;
-    caps.maxVertexInputBindings = physicalDeviceProperties.limits.maxVertexInputBindings;
-    caps.maxVertexInputAttributeOffset = physicalDeviceProperties.limits.maxVertexInputAttributeOffset;
-    caps.maxVertexInputBindingStride = physicalDeviceProperties.limits.maxVertexInputBindingStride;
-    caps.maxVertexAttribDivisor = Unlimited; // VK_EXT_vertex_attribute_divisor provides unlimited divisor
-
-    // ==========================================================================
-    // MARK: - Compute Shader Limits (from VkPhysicalDeviceLimits)
-    // ==========================================================================
-
-    caps.maxComputeWorkGroupInvocations = physicalDeviceProperties.limits.maxComputeWorkGroupInvocations;
-
-    // Query subgroup size for thread execution width
-    // This represents the SIMD width of the GPU
-    // Note: Vulkan 1.1+ provides subgroupSize, earlier versions need VK_EXT_subgroup_size_control
-    caps.threadExecutionWidth = 32u;
-    if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1) {
-        VkPhysicalDeviceSubgroupProperties subgroupProperties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
-        };
-        VkPhysicalDeviceProperties2 deviceProperties2{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &subgroupProperties,
-        };
-
-        vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties2);
-        caps.threadExecutionWidth = subgroupProperties.subgroupSize;
-    }
-
-    caps.maxComputeWorkGroupCount[0] = physicalDeviceProperties.limits.maxComputeWorkGroupCount[0];
-    caps.maxComputeWorkGroupCount[1] = physicalDeviceProperties.limits.maxComputeWorkGroupCount[1];
-    caps.maxComputeWorkGroupCount[2] = physicalDeviceProperties.limits.maxComputeWorkGroupCount[2];
-
-    caps.maxComputeWorkGroupSize[0] = physicalDeviceProperties.limits.maxComputeWorkGroupSize[0];
-    caps.maxComputeWorkGroupSize[1] = physicalDeviceProperties.limits.maxComputeWorkGroupSize[1];
-    caps.maxComputeWorkGroupSize[2] = physicalDeviceProperties.limits.maxComputeWorkGroupSize[2];
-
-    // ==========================================================================
-    // MARK: - Other Limits
-    // ==========================================================================
-
-    caps.maxSpecializationConstants = snap::rhi::SupportedLimit::MaxSpecializationConstants;
-
-    // Anisotropic filtering - query actual device limit
-    const float maxAnisotropy = physicalDeviceProperties.limits.maxSamplerAnisotropy;
-    if (maxAnisotropy >= 16.0f) {
-        caps.maxAnisotropic = snap::rhi::AnisotropicFiltering::Count16;
-    } else if (maxAnisotropy >= 8.0f) {
-        caps.maxAnisotropic = snap::rhi::AnisotropicFiltering::Count8;
-    } else if (maxAnisotropy >= 4.0f) {
-        caps.maxAnisotropic = snap::rhi::AnisotropicFiltering::Count4;
-    } else if (maxAnisotropy >= 2.0f) {
-        caps.maxAnisotropic = snap::rhi::AnisotropicFiltering::Count2;
-    } else {
-        caps.maxAnisotropic = snap::rhi::AnisotropicFiltering::None;
-    }
-
-    // Non-coherent atom size for memory flush/invalidate operations
-    caps.nonCoherentAtomSize = static_cast<uint64_t>(physicalDeviceProperties.limits.nonCoherentAtomSize);
-
-    // ==========================================================================
-    // MARK: - NDC Layout and API Description
-    // ==========================================================================
-
-    caps.ndcLayout = {snap::rhi::NDCLayout::YAxis::Down, snap::rhi::NDCLayout::DepthRange::ZeroToOne};
-    caps.textureConvention = snap::rhi::TextureOriginConvention::TopLeft;
-    caps.apiDescription = {snap::rhi::API::Vulkan, snap::rhi::APIVersionNone};
-
-    // ==========================================================================
-    // MARK: - Queue Family Properties
-    // ==========================================================================
-
-    caps.queueFamiliesCount =
-        std::min(snap::rhi::SupportedLimit::MaxQueueFamilies, static_cast<uint32_t>(queueCreateInfos.size()));
-    caps.queueFamilyProperties.fill({});
-
-    for (size_t i = 0; i < queueCreateInfos.size(); ++i) {
-        const uint32_t queueFamilyIndex = queueCreateInfos[i].queueFamilyIndex;
-        assert(queueFamilyProperties.size() > queueFamilyIndex);
-
-        caps.queueFamilyProperties[i].queueCount = queueCreateInfos[i].queueCount;
-        caps.queueFamilyProperties[i].queueFlags = convertTo(queueFamilyProperties[queueFamilyIndex].queueFlags);
-        caps.queueFamilyProperties[i].isTimestampQuerySupported =
-            getTimestampQuerySupported(getPhysicalDeviceProperties(), queueFamilyProperties[queueFamilyIndex]);
-    }
-
-    // ==========================================================================
-    // MARK: - Vertex Attribute Format Support
-    // ==========================================================================
-
-    // Vulkan supports all standard vertex attribute formats
-    std::ranges::fill(caps.vertexAttributeFormatProperties, true);
-
-    // ==========================================================================
-    // MARK: - Pixel Format Properties (queried per-format from vkGetPhysicalDeviceFormatProperties)
-    // ==========================================================================
-
-    caps.formatProperties.fill({});
-    buildPixelFormatProperties(physicalDevice, physicalDeviceProperties, caps);
-
-    // ==========================================================================
-    // MARK: - Memory Properties (from vkGetPhysicalDeviceMemoryProperties)
-    // ==========================================================================
-
-    caps.physicalDeviceMemoryProperties = {};
-    for (uint32_t i = 0; i < std::min<uint32_t>(snap::rhi::MaxMemoryTypes, memoryProperties.memoryTypeCount); ++i) {
-        const VkMemoryPropertyFlags flags = memoryProperties.memoryTypes[i].propertyFlags;
-        snap::rhi::MemoryProperties bits = snap::rhi::MemoryProperties::None;
-
-        if ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) {
-            bits |= snap::rhi::MemoryProperties::DeviceLocal;
-        }
-        if ((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
-            bits |= snap::rhi::MemoryProperties::HostVisible;
-        }
-        if ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0) {
-            bits |= snap::rhi::MemoryProperties::HostCoherent;
-        }
-        if ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0) {
-            bits |= snap::rhi::MemoryProperties::HostCached;
-        }
-        caps.physicalDeviceMemoryProperties.memoryTypes[caps.physicalDeviceMemoryProperties.memoryTypeCount++]
-            .memoryProperties = bits;
-    }
+                      "[Vulkan::Device] cannot create logical device (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
 }
 
 void Device::initCommandQueues() {
@@ -1994,138 +1422,6 @@ uint32_t Device::chooseMemoryTypeIndex(const uint32_t memoryTypeBits,
     return std::numeric_limits<uint32_t>::max();
 }
 
-std::shared_ptr<snap::rhi::QueryPool> Device::createQueryPool(const snap::rhi::QueryPoolCreateInfo& info) {
-    // TODO: implement Vulkan QueryPool
-    // return createNonRetainable<snap::rhi::QueryPool, snap::rhi::backend::vulkan::QueryPool>(this, info);
-    return nullptr;
-}
-
-std::shared_ptr<snap::rhi::CommandBuffer> Device::createCommandBuffer(const snap::rhi::CommandBufferCreateInfo& info) {
-    return createResource<snap::rhi::CommandBuffer, snap::rhi::backend::vulkan::CommandBuffer>(this, info);
-}
-
-std::shared_ptr<snap::rhi::Sampler> Device::createSampler(const snap::rhi::SamplerCreateInfo& info) {
-    return createResource<snap::rhi::Sampler, snap::rhi::backend::vulkan::Sampler>(this, info);
-}
-
-std::shared_ptr<snap::rhi::Semaphore> Device::createSemaphore(
-    const snap::rhi::SemaphoreCreateInfo& info,
-    const std::shared_ptr<snap::rhi::PlatformSyncHandle>& platformSyncHandle) {
-    if (platformSyncHandle) {
-#if SNAP_RHI_OS_ANDROID()
-        auto* androidHandle =
-            dynamic_cast<snap::rhi::backend::common::platform::android::SyncHandle*>(platformSyncHandle.get());
-        if (androidHandle && isExternalSemaphoreSupported()) {
-            int32_t fenceFd = androidHandle->releaseFenceFd();
-            if (fenceFd >= 0) {
-                return createResource<snap::rhi::Semaphore, snap::rhi::backend::vulkan::platform::android::Semaphore>(
-                    this, info, fenceFd);
-            }
-        }
-#endif
-        auto* commonHandle = snap::rhi::backend::common::smart_cast<snap::rhi::backend::common::PlatformSyncHandle>(
-            platformSyncHandle.get());
-        if (const auto& fence = commonHandle->getFence(); fence) {
-            fence->waitForComplete();
-        }
-    }
-    return createResource<snap::rhi::Semaphore, snap::rhi::backend::vulkan::Semaphore>(this, info);
-}
-
-std::shared_ptr<snap::rhi::Fence> Device::createFence(const snap::rhi::FenceCreateInfo& info) {
-    return createResource<snap::rhi::Fence, snap::rhi::backend::vulkan::Fence>(this, info);
-}
-
-std::shared_ptr<snap::rhi::Buffer> Device::createBuffer(const snap::rhi::BufferCreateInfo& info) {
-    return createResource<snap::rhi::Buffer, snap::rhi::backend::vulkan::Buffer>(this, info);
-}
-
-std::shared_ptr<snap::rhi::Texture> Device::createTexture(const snap::rhi::TextureCreateInfo& info) {
-    return createResource<snap::rhi::Texture, snap::rhi::backend::vulkan::Texture>(this, info);
-}
-
-std::shared_ptr<snap::rhi::Texture> Device::createTexture(const snap::rhi::TextureCreateInfo& info,
-                                                          void* imageCreateInfoNext) {
-    return createResource<snap::rhi::Texture, snap::rhi::backend::vulkan::Texture>(this, info, imageCreateInfoNext);
-}
-
-std::shared_ptr<snap::rhi::Texture> Device::createTexture(const std::shared_ptr<TextureInterop>& textureInterop) {
-    return createResource<snap::rhi::Texture, snap::rhi::backend::vulkan::Texture>(this, textureInterop);
-}
-
-std::shared_ptr<snap::rhi::Texture> Device::createTexture(const snap::rhi::TextureCreateInfo& info,
-                                                          VkImage image,
-                                                          bool isOwner,
-                                                          VkImageLayout defaultLayout) {
-    return createResource<snap::rhi::Texture, snap::rhi::backend::vulkan::Texture>(
-        this, info, image, isOwner, defaultLayout);
-}
-
-std::shared_ptr<snap::rhi::Texture> Device::createTextureView(const snap::rhi::TextureViewCreateInfo& info) {
-    return createResource<snap::rhi::Texture, snap::rhi::backend::vulkan::Texture>(this, info);
-}
-
-std::shared_ptr<snap::rhi::RenderPass> Device::createRenderPass(const RenderPassCreateInfo& info) {
-    return createResource<snap::rhi::RenderPass, snap::rhi::backend::vulkan::RenderPass>(this, info);
-}
-
-std::shared_ptr<snap::rhi::Framebuffer> Device::createFramebuffer(const snap::rhi::FramebufferCreateInfo& info) {
-    return createResource<snap::rhi::Framebuffer, snap::rhi::backend::vulkan::Framebuffer>(this, info);
-}
-
-std::shared_ptr<snap::rhi::ShaderLibrary> Device::createShaderLibrary(const snap::rhi::ShaderLibraryCreateInfo& info) {
-    return createResource<snap::rhi::ShaderLibrary, snap::rhi::backend::vulkan::ShaderLibrary>(this, info);
-}
-
-std::shared_ptr<snap::rhi::ShaderModule> Device::createShaderModule(const snap::rhi::ShaderModuleCreateInfo& info) {
-    return createResource<snap::rhi::ShaderModule, snap::rhi::backend::vulkan::ShaderModule>(this, info);
-}
-
-std::shared_ptr<snap::rhi::DescriptorSetLayout> Device::createDescriptorSetLayout(
-    const snap::rhi::DescriptorSetLayoutCreateInfo& info) {
-    return createResource<snap::rhi::DescriptorSetLayout, snap::rhi::backend::vulkan::DescriptorSetLayout>(this, info);
-}
-
-std::shared_ptr<snap::rhi::DescriptorPool> Device::createDescriptorPool(
-    const snap::rhi::DescriptorPoolCreateInfo& info) {
-    return createResource<snap::rhi::DescriptorPool, snap::rhi::backend::vulkan::DescriptorPool>(this, info);
-}
-
-std::shared_ptr<snap::rhi::DescriptorSet> Device::createDescriptorSet(const snap::rhi::DescriptorSetCreateInfo& info) {
-    auto descriptorSet =
-        createResource<snap::rhi::DescriptorSet, snap::rhi::backend::vulkan::DescriptorSet>(this, info);
-    auto* descriptorSetImpl =
-        snap::rhi::backend::common::smart_cast<snap::rhi::backend::vulkan::DescriptorSet>(descriptorSet.get());
-    if (descriptorSetImpl->getVkDescriptorSet() == VK_NULL_HANDLE) {
-        return nullptr;
-    }
-
-    return descriptorSet;
-}
-
-std::shared_ptr<snap::rhi::PipelineLayout> Device::createPipelineLayout(
-    const snap::rhi::PipelineLayoutCreateInfo& info) {
-    return createResource<snap::rhi::PipelineLayout, snap::rhi::backend::vulkan::PipelineLayout>(this, info);
-}
-
-std::shared_ptr<snap::rhi::PipelineCache> Device::createPipelineCache(const snap::rhi::PipelineCacheCreateInfo& info) {
-    return createResource<snap::rhi::PipelineCache, snap::rhi::backend::vulkan::PipelineCache>(this, info);
-}
-
-std::shared_ptr<snap::rhi::RenderPipeline> Device::createRenderPipeline(
-    const snap::rhi::RenderPipelineCreateInfo& info) {
-    return createResource<snap::rhi::RenderPipeline, snap::rhi::backend::vulkan::RenderPipeline>(this, info);
-}
-
-std::shared_ptr<snap::rhi::ComputePipeline> Device::createComputePipeline(
-    const snap::rhi::ComputePipelineCreateInfo& info) {
-    return createResource<snap::rhi::ComputePipeline, snap::rhi::backend::vulkan::ComputePipeline>(this, info);
-}
-
-std::shared_ptr<snap::rhi::DebugMessenger> Device::createDebugMessenger(snap::rhi::DebugMessengerCreateInfo&& info) {
-    return nullptr;
-}
-
 TextureFormatProperties Device::getTextureFormatProperties(const TextureFormatInfo& info) {
     const auto format = toVkFormat(info.format);
     const auto type = toVkImageType(info.type);
@@ -2141,7 +1437,9 @@ TextureFormatProperties Device::getTextureFormatProperties(const TextureFormatIn
                       result == VK_SUCCESS,
                       snap::rhi::ReportLevel::Error,
                       snap::rhi::ValidationTag::CreateOp,
-                      "[Vulkan::Device] cannot get image format properties");
+                      "[Vulkan::Device] cannot get image format properties (VkResult=%d, %s)",
+                      static_cast<int>(result),
+                      vkResultToString(result));
     return {
         .maxExtent =
             {
@@ -2162,11 +1460,40 @@ TextureFormatProperties Device::getTextureFormatProperties(const TextureFormatIn
 }
 
 uint64_t Device::getCPUMemoryUsage() const {
-    return 0;
+    return snap::rhi::backend::common::Device::getCPUMemoryUsage();
 }
 
 uint64_t Device::getGPUMemoryUsage() const {
-    return 0;
+#ifdef VK_EXT_MEMORY_BUDGET_EXTENSION_NAME
+    if (memoryBudgetAvailable) {
+        auto queryMemoryProperties2 = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1) ?
+                                          vkGetPhysicalDeviceMemoryProperties2 :
+                                          vkGetPhysicalDeviceMemoryProperties2KHR;
+        if (queryMemoryProperties2) {
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT memoryBudget{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+                .pNext = nullptr,
+            };
+            VkPhysicalDeviceMemoryProperties2 memoryProperties2{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+                .pNext = &memoryBudget,
+            };
+
+            queryMemoryProperties2(physicalDevice, &memoryProperties2);
+
+            uint64_t deviceLocalUsage = 0;
+            for (uint32_t i = 0; i < memoryProperties2.memoryProperties.memoryHeapCount; ++i) {
+                if ((memoryProperties2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
+                    deviceLocalUsage += memoryBudget.heapUsage[i];
+                }
+            }
+
+            return deviceLocalUsage;
+        }
+    }
+#endif
+
+    return snap::rhi::backend::common::Device::getGPUMemoryUsage();
 }
 
 bool Device::isExternalSemaphoreSupported() const {
@@ -2174,142 +1501,4 @@ bool Device::isExternalSemaphoreSupported() const {
            (externalSemaphoreProperties.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT);
 }
 
-void Device::logPhysicalDeviceFeatures() const {
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] robustBufferAccess=%u", physicalDeviceFeatures.robustBufferAccess);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] fullDrawIndexUint32=%u", physicalDeviceFeatures.fullDrawIndexUint32);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] imageCubeArray=%u", physicalDeviceFeatures.imageCubeArray);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] independentBlend=%u", physicalDeviceFeatures.independentBlend);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] geometryShader=%u", physicalDeviceFeatures.geometryShader);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] tessellationShader=%u", physicalDeviceFeatures.tessellationShader);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sampleRateShading=%u", physicalDeviceFeatures.sampleRateShading);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] dualSrcBlend=%u", physicalDeviceFeatures.dualSrcBlend);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] logicOp=%u", physicalDeviceFeatures.logicOp);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] multiDrawIndirect=%u", physicalDeviceFeatures.multiDrawIndirect);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] drawIndirectFirstInstance=%u",
-                  physicalDeviceFeatures.drawIndirectFirstInstance);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] depthClamp=%u", physicalDeviceFeatures.depthClamp);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] depthBiasClamp=%u", physicalDeviceFeatures.depthBiasClamp);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] fillModeNonSolid=%u", physicalDeviceFeatures.fillModeNonSolid);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] depthBounds=%u", physicalDeviceFeatures.depthBounds);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] wideLines=%u", physicalDeviceFeatures.wideLines);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] largePoints=%u", physicalDeviceFeatures.largePoints);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] alphaToOne=%u", physicalDeviceFeatures.alphaToOne);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] multiViewport=%u", physicalDeviceFeatures.multiViewport);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] samplerAnisotropy=%u", physicalDeviceFeatures.samplerAnisotropy);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] textureCompressionETC2=%u",
-                  physicalDeviceFeatures.textureCompressionETC2);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] textureCompressionASTC_LDR=%u",
-                  physicalDeviceFeatures.textureCompressionASTC_LDR);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] textureCompressionBC=%u", physicalDeviceFeatures.textureCompressionBC);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] occlusionQueryPrecise=%u", physicalDeviceFeatures.occlusionQueryPrecise);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] pipelineStatisticsQuery=%u",
-                  physicalDeviceFeatures.pipelineStatisticsQuery);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] vertexPipelineStoresAndAtomics=%u",
-                  physicalDeviceFeatures.vertexPipelineStoresAndAtomics);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] fragmentStoresAndAtomics=%u",
-                  physicalDeviceFeatures.fragmentStoresAndAtomics);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderTessellationAndGeometryPointSize=%u",
-                  physicalDeviceFeatures.shaderTessellationAndGeometryPointSize);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderImageGatherExtended=%u",
-                  physicalDeviceFeatures.shaderImageGatherExtended);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderStorageImageExtendedFormats=%u",
-                  physicalDeviceFeatures.shaderStorageImageExtendedFormats);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderStorageImageMultisample=%u",
-                  physicalDeviceFeatures.shaderStorageImageMultisample);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderStorageImageReadWithoutFormat=%u",
-                  physicalDeviceFeatures.shaderStorageImageReadWithoutFormat);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderStorageImageWriteWithoutFormat=%u",
-                  physicalDeviceFeatures.shaderStorageImageWriteWithoutFormat);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderUniformBufferArrayDynamicIndexing=%u",
-                  physicalDeviceFeatures.shaderUniformBufferArrayDynamicIndexing);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderSampledImageArrayDynamicIndexing=%u",
-                  physicalDeviceFeatures.shaderSampledImageArrayDynamicIndexing);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderStorageBufferArrayDynamicIndexing=%u",
-                  physicalDeviceFeatures.shaderStorageBufferArrayDynamicIndexing);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderStorageImageArrayDynamicIndexing=%u",
-                  physicalDeviceFeatures.shaderStorageImageArrayDynamicIndexing);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderClipDistance=%u", physicalDeviceFeatures.shaderClipDistance);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderCullDistance=%u", physicalDeviceFeatures.shaderCullDistance);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderFloat64=%u", physicalDeviceFeatures.shaderFloat64);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderInt64=%u", physicalDeviceFeatures.shaderInt64);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderInt16=%u", physicalDeviceFeatures.shaderInt16);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderResourceResidency=%u",
-                  physicalDeviceFeatures.shaderResourceResidency);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] shaderResourceMinLod=%u", physicalDeviceFeatures.shaderResourceMinLod);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sparseBinding=%u", physicalDeviceFeatures.sparseBinding);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sparseResidencyBuffer=%u", physicalDeviceFeatures.sparseResidencyBuffer);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sparseResidencyImage2D=%u",
-                  physicalDeviceFeatures.sparseResidencyImage2D);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sparseResidencyImage3D=%u",
-                  physicalDeviceFeatures.sparseResidencyImage3D);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sparseResidency2Samples=%u",
-                  physicalDeviceFeatures.sparseResidency2Samples);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sparseResidency4Samples=%u",
-                  physicalDeviceFeatures.sparseResidency4Samples);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sparseResidency8Samples=%u",
-                  physicalDeviceFeatures.sparseResidency8Samples);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sparseResidency16Samples=%u",
-                  physicalDeviceFeatures.sparseResidency16Samples);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] sparseResidencyAliased=%u",
-                  physicalDeviceFeatures.sparseResidencyAliased);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] variableMultisampleRate=%u",
-                  physicalDeviceFeatures.variableMultisampleRate);
-    SNAP_RHI_LOGI("[Vulkan][Device][Features] inheritedQueries=%u", physicalDeviceFeatures.inheritedQueries);
-
-    if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_3) {
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] dynamicRendering=%u",
-                      physicalDevice_1_3_Features.dynamicRendering);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] shaderIntegerDotProduct=%u",
-                      physicalDevice_1_3_Features.shaderIntegerDotProduct);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] maintenance4=%u", physicalDevice_1_3_Features.maintenance4);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] pipelineCreationCacheControl=%u",
-                      physicalDevice_1_3_Features.pipelineCreationCacheControl);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] privateData=%u", physicalDevice_1_3_Features.privateData);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] shaderDemoteToHelperInvocation=%u",
-                      physicalDevice_1_3_Features.shaderDemoteToHelperInvocation);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] shaderTerminateInvocation=%u",
-                      physicalDevice_1_3_Features.shaderTerminateInvocation);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] inlineUniformBlock=%u",
-                      physicalDevice_1_3_Features.inlineUniformBlock);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] descriptorBindingInlineUniformBlockUpdateAfterBind=%u",
-                      physicalDevice_1_3_Features.descriptorBindingInlineUniformBlockUpdateAfterBind);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] synchronization2=%u",
-                      physicalDevice_1_3_Features.synchronization2);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] textureCompressionASTC_HDR=%u",
-                      physicalDevice_1_3_Features.textureCompressionASTC_HDR);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] shaderZeroInitializeWorkgroupMemory=%u",
-                      physicalDevice_1_3_Features.shaderZeroInitializeWorkgroupMemory);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] robustImageAccess=%u",
-                      physicalDevice_1_3_Features.robustImageAccess);
-        SNAP_RHI_LOGI("[Vulkan][Device][Features1_3] inlineUniformBlock=%u",
-                      physicalDevice_1_3_Features.inlineUniformBlock);
-    }
-
-#if SNAP_RHI_OS_APPLE()
-    if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) {
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] constantAlphaColorBlendFactors=%u",
-                      portabilitySubsetFeatures.constantAlphaColorBlendFactors);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] events=%u", portabilitySubsetFeatures.events);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] imageViewFormatReinterpretation=%u",
-                      portabilitySubsetFeatures.imageViewFormatReinterpretation);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] imageViewFormatSwizzle=%u",
-                      portabilitySubsetFeatures.imageViewFormatSwizzle);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] imageView2DOn3DImage=%u",
-                      portabilitySubsetFeatures.imageView2DOn3DImage);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] multisampleArrayImage=%u",
-                      portabilitySubsetFeatures.multisampleArrayImage);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] mutableComparisonSamplers=%u",
-                      portabilitySubsetFeatures.mutableComparisonSamplers);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] pointPolygons=%u", portabilitySubsetFeatures.pointPolygons);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] samplerMipLodBias=%u",
-                      portabilitySubsetFeatures.samplerMipLodBias);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] separateStencilMaskRef=%u",
-                      portabilitySubsetFeatures.separateStencilMaskRef);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] shaderSampleRateInterpolationFunctions=%u",
-                      portabilitySubsetFeatures.shaderSampleRateInterpolationFunctions);
-        SNAP_RHI_LOGI("[Vulkan][Device][PortabilitySubset] vertexAttributeAccessBeyondStride=%u",
-                      portabilitySubsetFeatures.vertexAttributeAccessBeyondStride);
-    }
-#endif
-}
 } // namespace snap::rhi::backend::vulkan

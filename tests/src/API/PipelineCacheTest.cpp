@@ -10,13 +10,15 @@
 #include "snap/rhi/PipelineCache.hpp"
 #include <catch2/catch.hpp>
 
-#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() || SNAP_RHI_OS_ANDROID()
+#if SNAP_RHI_OS_MACOS() || SNAP_RHI_OS_WINDOWS() || SNAP_RHI_OS_LINUX_BASED() || SNAP_RHI_OS_IOS() ||                  \
+    SNAP_RHI_OS_ANDROID()
 
 TEST_CASE("PipelineCache — Creation", "[api][pipeline-cache]") {
     auto apis = test_harness::getAvailableAPIs();
     for (const auto& api : apis) {
         auto ctx = test_harness::createTestContext(api);
-        if (!ctx) continue;
+        if (!ctx)
+            continue;
 
         SNAP_RHI_TEST_BACKEND_SECTION(ctx->apiName) {
             SECTION("Create empty pipeline cache") {

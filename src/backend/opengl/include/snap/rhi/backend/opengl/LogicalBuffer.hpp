@@ -28,6 +28,7 @@ public:
     std::byte* map();
     void unmap();
     void uploadData(const uint32_t offset, const std::span<const std::byte>& rawData);
+    uint64_t getCPUMemoryUsage() const;
 
 private:
     const snap::rhi::backend::common::ValidationLayer& validationLayer;

@@ -19,6 +19,8 @@ public:
     void flushMappedMemoryRanges(std::span<const snap::rhi::MappedMemoryRange> ranges) override;
     void invalidateMappedMemoryRanges(std::span<const snap::rhi::MappedMemoryRange> ranges) override;
 
+    uint64_t getGPUMemoryUsage() const override;
+
     VkBuffer getVkBuffer() const {
         return buffer;
     }
@@ -28,5 +30,6 @@ private:
 
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    uint64_t allocationSize = 0;
 };
 } // namespace snap::rhi::backend::vulkan

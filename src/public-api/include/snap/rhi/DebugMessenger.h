@@ -14,11 +14,11 @@ class Device;
  *
  * Instances are created via `Device::createDebugMessenger()`.
  *
- * @note Backend behavior
- * - OpenGL uses the KHR_debug/Debug Output mechanism. Since OpenGL allows only a single global debug callback, the
- *   backend aggregates multiple `DebugMessenger` instances and fans out messages to them.
- * - If the device was not created with `DeviceCreateFlags::EnableDebugCallback`, backends may create the object but not
- *   register any callback.
+ * @note
+ * - Multiple `DebugMessenger` instances may coexist on one device; each registered callback receives the debug
+ *   messages, even where the underlying platform supports only a single global callback.
+ * - If the device was not created with `DeviceCreateFlags::EnableDebugCallback`, the messenger is still created but
+ *   its callback may never be invoked.
  */
 class DebugMessenger : public snap::rhi::DeviceChild {
 public:
@@ -33,7 +33,7 @@ public:
     DebugMessenger(Device* device, snap::rhi::DebugMessengerCreateInfo&& info);
 
     /**
-     * @brief Destroys the debug messenger and unregisters the callback (backend-dependent).
+     * @brief Destroys the debug messenger and unregisters the callback.
      */
     virtual ~DebugMessenger() = default;
 

@@ -82,6 +82,10 @@ GLWindow::GLWindow(const std::string& title, int width, int height) : Window(tit
 
     device = snap::rhi::backend::opengl::createDevice(deviceCreateInfo);
     commandQueue = device->getCommandQueue(0, 0);
+    commandPool = device->createCommandPool({
+        .commandQueue = commandQueue,
+        .maxCommandBuffers = 2,
+    });
 
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &screenFbo);
 
@@ -90,6 +94,7 @@ GLWindow::GLWindow(const std::string& title, int width, int height) : Window(tit
 
 GLWindow::~GLWindow() {
     triangleRenderer.reset();
+    commandPool.reset();
     device.reset();
     if (glContext) {
         SDL_GL_DestroyContext(glContext);
@@ -114,7 +119,7 @@ FrameGuard GLWindow::acquireFrame() {
 
     // Create command buffer for this frame
     auto commandBuffer = device->createCommandBuffer({
-        .commandQueue = commandQueue,
+        .commandPool = commandPool.get(),
     });
 
     // Capture necessary state for the submit callback

@@ -17,6 +17,7 @@
 #include "snap/rhi/backend/common/Math.hpp"
 #include <algorithm>
 #include <cassert>
+#include <new>
 
 // The memory after the ID will contain the following:
 //   - the current ID
@@ -75,6 +76,39 @@ void CommandAllocator::finish() {
     currentPtr = nullptr;
     endPtr = nullptr;
     isFinished = true;
+}
+
+void CommandAllocator::reserve(size_t bytes) {
+    assert(isFinished == false);
+    assert(currentPtr == snap::rhi::backend::common::alignPtr(data.data(), alignof(uint32_t)));
+    if (bytes <= data.size()) {
+        return;
+    }
+    data.resize(bytes);
+    lastAllocationSize = std::min(bytes, MaxAllocationSize);
+    currentPtr = snap::rhi::backend::common::alignPtr(data.data(), alignof(uint32_t));
+    endPtr = data.data() + data.size();
+}
+
+void CommandAllocator::shrink(size_t bytes) noexcept {
+    assert(isFinished == false);
+    assert(currentPtr == snap::rhi::backend::common::alignPtr(data.data(), alignof(uint32_t)));
+    const size_t target = std::max(bytes, InitialAllocationSize);
+    if (data.size() == target && data.capacity() == target) {
+        return;
+    }
+    try {
+        // shrink_to_fit() is non-binding. The allocator is empty, so replace its storage instead of preserving stale
+        // commands; after the swap, trimmedData owns and releases the oversized allocation.
+        std::vector<uint8_t> trimmedData(target);
+        trimmedData.swap(data);
+    } catch (...) {
+        // Releasing a command buffer must not fail; retaining excess capacity is valid for a transient pool.
+        return;
+    }
+    lastAllocationSize = std::min(target, MaxAllocationSize);
+    currentPtr = snap::rhi::backend::common::alignPtr(data.data(), alignof(uint32_t));
+    endPtr = data.data() + data.size();
 }
 
 void CommandAllocator::reset() {

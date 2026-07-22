@@ -42,18 +42,24 @@ if(IOS)
     # iOS Vulkan (Vulkan SDK)
     # ========================================================================
     # Two modes:
-    #   A) Framework mode (SNAP_RHI_VULKAN_ENABLE_LAYERS=ON) —
+    #   A) Framework mode (default) —
     #      dlopen vulkan.framework, which dispatches through the Vulkan Loader.
-    #   B) Static mode (default) — link libMoltenVK.a directly,
-    #      GLAD resolves symbols via RTLD_DEFAULT.
+    #      Avoids C++ static-init ordering issues with MoltenVK and ensures
+    #      MoltenVK is fully initialized before any Vulkan API call.
+    #   B) Static mode (opt-in via SNAP_RHI_IOS_VULKAN_STATIC_MOLTENVK) —
+    #      link libMoltenVK.a directly, GLAD resolves symbols via RTLD_DEFAULT.
     #
     # The compile definition SNAP_RHI_IOS_VULKAN_USE_FRAMEWORKS controls
     # which runtime dlopen path GLAD uses (A → 1, B → 0).
+    # Validation layers are controlled separately by SNAP_RHI_VULKAN_ENABLE_LAYERS.
 
-    if(SNAP_RHI_VULKAN_ENABLE_LAYERS)
-        # ---- Mode A: Framework mode (with Vulkan Loader + validation layers) ----
-        message(STATUS "[GLAD] iOS Vulkan: Framework mode (validation layers enabled)")
+    option(SNAP_RHI_IOS_VULKAN_STATIC_MOLTENVK
+        "Link MoltenVK statically on iOS instead of using Vulkan Loader frameworks" OFF)
+
+    if(NOT SNAP_RHI_IOS_VULKAN_STATIC_MOLTENVK)
+        # ---- Mode A: Framework mode (default) ----
         target_compile_definitions(glad-vulkan PUBLIC SNAP_RHI_IOS_VULKAN_USE_FRAMEWORKS=1)
+        set(SNAP_RHI_IOS_VULKAN_USE_FRAMEWORKS ON CACHE INTERNAL "")
 
         # Find the Vulkan SDK iOS directory
         set(_VULKAN_SDK_IOS_PATHS
@@ -87,7 +93,7 @@ if(IOS)
 
         if(NOT _VULKAN_FRAMEWORK)
             message(FATAL_ERROR
-                "[GLAD] vulkan.framework not found for iOS Vulkan with layers.\n"
+                "[GLAD] vulkan.framework not found for iOS Vulkan.\n"
                 "Install the Vulkan SDK (https://vulkan.lunarg.com/sdk/home) and ensure the iOS\n"
                 "component is installed. Set VULKAN_SDK to the SDK's macOS directory.\n"
                 "Expected: <VULKAN_SDK>/../iOS/lib/vulkan.framework"
@@ -116,7 +122,12 @@ if(IOS)
         set(SNAP_RHI_IOS_MOLTENVK_FRAMEWORK "${_MOLTENVK_FRAMEWORK}" CACHE INTERNAL "")
         set(SNAP_RHI_IOS_VULKAN_SDK_LIB "${_VULKAN_SDK_IOS_LIB}" CACHE INTERNAL "")
         set(SNAP_RHI_IOS_VULKAN_SDK_SHARE "${_VULKAN_SDK_IOS_SHARE}" CACHE INTERNAL "")
-        set(SNAP_RHI_IOS_VULKAN_USE_FRAMEWORKS ON CACHE INTERNAL "")
+
+        if(SNAP_RHI_VULKAN_ENABLE_LAYERS)
+            message(STATUS "[GLAD] iOS Vulkan: Framework mode (validation layers enabled)")
+        else()
+            message(STATUS "[GLAD] iOS Vulkan: Framework mode (no validation layers)")
+        endif()
 
     else()
         # ---- Mode B: Static mode (MoltenVK linked directly, no layers) ----

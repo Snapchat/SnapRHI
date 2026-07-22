@@ -12,7 +12,6 @@
 #include "snap/rhi/backend/opengl/CommandBuffer.hpp"
 #include "snap/rhi/backend/opengl/ComputeCmdPerformer.hpp"
 #include "snap/rhi/backend/opengl/RenderCmdPerformer.hpp"
-#include <mutex>
 
 namespace snap::rhi::backend::opengl {
 class Device;
@@ -23,10 +22,10 @@ public:
     CommandQueue(snap::rhi::backend::opengl::Device* device);
     ~CommandQueue() override;
 
-    void submitCommands(std::span<snap::rhi::Semaphore*> waitSemaphores,
+    void submitCommands(std::span<snap::rhi::Semaphore* const> waitSemaphores,
                         std::span<const snap::rhi::PipelineStageBits> waitDstStageMask,
-                        std::span<snap::rhi::CommandBuffer*> buffers,
-                        std::span<snap::rhi::Semaphore*> signalSemaphores,
+                        std::span<snap::rhi::CommandBuffer* const> buffers,
+                        std::span<snap::rhi::Semaphore* const> signalSemaphores,
                         CommandBufferWaitType waitType,
                         snap::rhi::Fence* fence) override;
 
@@ -40,8 +39,6 @@ private:
 
     Device* glesDevice = nullptr;
     const Profile& gl;
-
-    std::mutex accessMutex;
 
     BlitCmdPerformer blitPerformer;
     RenderCmdPerformer renderPerformer;

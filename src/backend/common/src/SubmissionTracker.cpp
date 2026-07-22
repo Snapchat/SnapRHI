@@ -31,29 +31,50 @@ SubmissionTracker::~SubmissionTracker() {
         workerThread.join();
     }
 
-    std::lock_guard lock(accessMutex);
-    assert(inFlightSubmissions.size() == freeSlots.size());
-    inFlightSubmissions.clear();
+    std::vector<TrackedSubmission> submissionsToDestroy;
+    {
+        std::lock_guard lock(accessMutex);
+        assert(inFlightSubmissions.size() == freeSlots.size());
+        submissionsToDestroy = std::move(inFlightSubmissions);
+    }
+    // Shared-pointer deleters may re-enter the tracker, so submissions are destroyed after releasing its mutex.
 }
 
-void SubmissionTracker::track(snap::rhi::CommandBuffer* commandBuffers, snap::rhi::Fence* fence) {
+void SubmissionTracker::track(snap::rhi::CommandBuffer* commandBufferPublic, snap::rhi::Fence* fence) {
     assert(fence != nullptr);
     if (!fence) {
         return;
     }
 
-    const auto& commandBufferSharedRef = smart_cast<snap::rhi::CommandBuffer>(device->resolveResource(commandBuffers));
-    const auto& fenceSharedRef = smart_cast<snap::rhi::Fence>(device->resolveResource(fence));
+    auto* commandBuffer =
+        snap::rhi::backend::common::smart_cast<snap::rhi::backend::common::CommandBuffer>(commandBufferPublic);
+    std::shared_ptr<snap::rhi::CommandBuffer> commandBufferSharedRef;
+    if (!commandBuffer->usesUnretainedResources()) {
+        commandBufferSharedRef = smart_cast<snap::rhi::CommandBuffer>(device->resolveResource(commandBufferPublic));
+    }
+    auto fenceSharedRef = smart_cast<snap::rhi::Fence>(device->resolveResource(fence));
+
+    TrackedSubmission trackedSubmission{};
+    trackedSubmission.retainedCommandBuffer = std::move(commandBufferSharedRef);
+    trackedSubmission.fence = std::move(fenceSharedRef);
+    trackedSubmission.generationID = fence->getGenerationID();
+#if SNAP_RHI_ENABLE_SLOW_VALIDATIONS()
+    trackedSubmission.resourceLifetimeSnapshot = commandBuffer->captureResourceLifetimeSnapshot();
+    trackedSubmission.resourceLifetimeSnapshot.push_back(ResourceLifetimeDebugInfo{
+        .resource = commandBufferPublic,
+        .resourceType = snap::rhi::ResourceType::CommandBuffer,
+        .weakRef = device->observeResource(commandBufferPublic),
+    });
+#endif
+
     {
         std::lock_guard lock(accessMutex);
         if (!freeSlots.empty()) {
             const uint32_t slotIdx = freeSlots.top();
             freeSlots.pop();
-            inFlightSubmissions[slotIdx] =
-                TrackedSubmission{commandBufferSharedRef, fenceSharedRef, fence->getGenerationID()};
+            inFlightSubmissions[slotIdx] = std::move(trackedSubmission);
         } else {
-            inFlightSubmissions.push_back(
-                TrackedSubmission{commandBufferSharedRef, fenceSharedRef, fence->getGenerationID()});
+            inFlightSubmissions.push_back(std::move(trackedSubmission));
         }
     }
     conditionVariable.notify_one();
@@ -63,24 +84,23 @@ void SubmissionTracker::track(snap::rhi::CommandBuffer* commandBuffers, snap::rh
 void SubmissionTracker::validateResourceLifetimes() const {
     std::lock_guard lock(accessMutex);
     for (const auto& submission : inFlightSubmissions) {
-        if (submission.commandBuffer && submission.fence &&
-            submission.fence->getStatus(submission.generationID) != snap::rhi::FenceStatus::Completed) {
-            auto* commandBuffer = snap::rhi::backend::common::smart_cast<snap::rhi::backend::common::CommandBuffer>(
-                submission.commandBuffer.get());
-            commandBuffer->validateResourceLifetimes();
+        if (submission.fence) {
+            validateResourceLifetimeSnapshot(submission.resourceLifetimeSnapshot,
+                                             *submission.fence,
+                                             submission.generationID,
+                                             device->getValidationLayer());
         }
     }
 }
 #endif
 
 void SubmissionTracker::tryReclaim() {
-    std::lock_guard lock(accessMutex);
+    std::unique_lock lock(accessMutex);
     for (size_t i = 0; i < inFlightSubmissions.size(); ++i) {
-        if (auto& submission = inFlightSubmissions[i];
-            submission.fence &&
-            submission.fence->getStatus(submission.generationID) == snap::rhi::FenceStatus::Completed) {
-            submission = TrackedSubmission{};
-            freeSlots.push(static_cast<uint32_t>(i));
+        if (inFlightSubmissions[i].fence && !inFlightSubmissions[i].beingProcessed &&
+            inFlightSubmissions[i].fence->getStatus(inFlightSubmissions[i].generationID) ==
+                snap::rhi::FenceStatus::Completed) {
+            reclaimSubmissionUnsafe(i, lock);
         }
     }
 }
@@ -96,9 +116,8 @@ void SubmissionTracker::reclaim() {
              * make any GPU progress without a valid context.
              */
             for (size_t i = 0; i < inFlightSubmissions.size(); ++i) {
-                if (auto& submission = inFlightSubmissions[i]; submission.fence) {
-                    submission = {};
-                    freeSlots.push(static_cast<uint32_t>(i));
+                if (inFlightSubmissions[i].fence) {
+                    reclaimSubmissionUnsafe(i, lock);
                 }
             }
         }
@@ -112,19 +131,46 @@ void SubmissionTracker::reclaim() {
 
 void SubmissionTracker::reclaimUnsafe(std::unique_lock<SubmissionTracker::MutexType>& lock) {
     for (size_t i = 0; i < inFlightSubmissions.size(); ++i) {
-        if (auto& submission = inFlightSubmissions[i]; submission.fence) {
-            TrackedSubmission toWaitSubmission{};
-            std::swap(toWaitSubmission, submission);
-            freeSlots.push(static_cast<uint32_t>(i));
-
-            lock.unlock();
-            if (toWaitSubmission.fence->getStatus(submission.generationID) != snap::rhi::FenceStatus::Completed) {
-                toWaitSubmission.fence->waitForComplete();
-            }
-            toWaitSubmission = {};
-            lock.lock();
+        if (!inFlightSubmissions[i].fence || inFlightSubmissions[i].beingProcessed) {
+            continue;
         }
+
+        inFlightSubmissions[i].beingProcessed = true;
+        auto fence = inFlightSubmissions[i].fence;
+        const uint64_t generationID = inFlightSubmissions[i].generationID;
+        lock.unlock();
+        if (fence->getStatus(generationID) != snap::rhi::FenceStatus::Completed) {
+            fence->waitForComplete();
+        }
+        lock.lock();
+
+        const bool submissionIsCurrent = inFlightSubmissions[i].fence == fence &&
+                                         inFlightSubmissions[i].generationID == generationID &&
+                                         inFlightSubmissions[i].beingProcessed;
+        if (!submissionIsCurrent) {
+            // A concurrent reclaimer may have removed the slot, leaving the waiter as the fence's last owner.
+            lock.unlock();
+            fence.reset();
+            lock.lock();
+            continue;
+        }
+
+        // The tracked submission keeps the fence alive until it is destroyed outside the lock.
+        fence.reset();
+        reclaimSubmissionUnsafe(i, lock);
     }
+}
+
+void SubmissionTracker::reclaimSubmissionUnsafe(size_t index, std::unique_lock<MutexType>& lock) {
+    assert(lock.owns_lock());
+    TrackedSubmission reclaimedSubmission = std::move(inFlightSubmissions[index]);
+    inFlightSubmissions[index] = {};
+    freeSlots.push(static_cast<uint32_t>(index));
+
+    // Command-buffer and fence deleters can re-enter the tracker and the owning command pool.
+    lock.unlock();
+    reclaimedSubmission = {};
+    lock.lock();
 }
 
 void SubmissionTracker::processSubmissions() {

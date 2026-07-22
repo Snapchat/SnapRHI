@@ -6,9 +6,12 @@
 #include "snap/rhi/reflection/ShaderModuleInfo.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <ranges>
 #include <snap/rhi/common/Scope.h>
 #include <spirv_reflect.h>
+#include <vector>
 
 namespace snap::rhi::backend::vulkan {
 ShaderLibrary::ShaderLibrary(Device* vkDevice, const snap::rhi::ShaderLibraryCreateInfo& info)
@@ -22,32 +25,43 @@ ShaderLibrary::ShaderLibrary(Device* vkDevice, const snap::rhi::ShaderLibraryCre
         snap::rhi::ValidationTag::CreateOp,
         "[Vulkan::ShaderLibrary] Vulkan can't compile ShaderLibrary from source, only SPIR-V binary supported!");
 
-    std::span<const uint32_t> codeSpan{reinterpret_cast<const uint32_t*>(info.code.data()),
-                                       static_cast<uint32_t>(info.code.size()) / sizeof(uint32_t)};
+    SNAP_RHI_VALIDATE(validationLayer,
+                      !info.code.empty() && info.code.size() % sizeof(uint32_t) == 0,
+                      snap::rhi::ReportLevel::CriticalError,
+                      snap::rhi::ValidationTag::CreateOp,
+                      "[Vulkan::ShaderLibrary] SPIR-V code must be non-empty and its size must be a multiple of 4");
+
+    std::vector<uint32_t> alignedCode;
+    std::span<const uint32_t> codeSpan;
+    if (reinterpret_cast<std::uintptr_t>(info.code.data()) % alignof(uint32_t) == 0) {
+        codeSpan = {reinterpret_cast<const uint32_t*>(info.code.data()), info.code.size() / sizeof(uint32_t)};
+    } else {
+        alignedCode.resize(info.code.size() / sizeof(uint32_t));
+        std::memcpy(alignedCode.data(), info.code.data(), info.code.size());
+        codeSpan = alignedCode;
+    }
+
     {
-        const VkShaderModuleCreateInfo createInfo{
-            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-            .pNext = nullptr,
-            /**
-             * https://registry.khronos.org/vulkan/specs/latest/man/html/VkShaderModuleCreateFlags.html
-             * **/
-            .flags = 0,
-            // Must be the total size in bytes (i.e., WordCount * 4).
-            .codeSize = static_cast<uint32_t>(codeSpan.size()) * sizeof(uint32_t),
-            .pCode = codeSpan.data(),
-        };
+        VkShaderModuleCreateInfo createInfo{};
+        createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        createInfo.pNext = nullptr;
+        createInfo.flags = 0;
+        createInfo.codeSize = codeSpan.size_bytes();
+        createInfo.pCode = codeSpan.data();
 
         VkResult result = vkCreateShaderModule(device, &createInfo, nullptr, &shaderModule);
         SNAP_RHI_VALIDATE(validationLayer,
                           result == VK_SUCCESS,
                           snap::rhi::ReportLevel::CriticalError,
                           snap::rhi::ValidationTag::CreateOp,
-                          "[Vulkan::ShaderLibrary] Cannot create ShaderLibrary");
+                          "[Vulkan::ShaderLibrary] Cannot create ShaderLibrary (VkResult=%d, %s)",
+                          static_cast<int>(result),
+                          vkResultToString(result));
     }
 
     { // build reflection info
         SpvReflectShaderModule spvModule{};
-        SpvReflectResult spvResult = spvReflectCreateShaderModule(info.code.size(), info.code.data(), &spvModule);
+        SpvReflectResult spvResult = spvReflectCreateShaderModule(codeSpan.size_bytes(), codeSpan.data(), &spvModule);
         SNAP_RHI_VALIDATE(validationLayer,
                           spvResult == SPV_REFLECT_RESULT_SUCCESS,
                           snap::rhi::ReportLevel::Warning,
@@ -80,7 +94,7 @@ ShaderLibrary::~ShaderLibrary() {
 void ShaderLibrary::setDebugLabel(std::string_view label) {
 #if SNAP_RHI_ENABLE_DEBUG_LABELS
     ObjectDebugMarkers::setDebugLabel(label);
-    setVkObjectDebugName(device, VK_OBJECT_TYPE_SHADER_MODULE, reinterpret_cast<uint64_t>(shaderModule), label.data());
+    setVkObjectDebugName(device, VK_OBJECT_TYPE_SHADER_MODULE, reinterpret_cast<uint64_t>(shaderModule), label);
 #endif
 }
 } // namespace snap::rhi::backend::vulkan

@@ -193,6 +193,32 @@ FormatDataType getFormatDataType(SizedInternalFormat internalFormat) noexcept {
         case SizedInternalFormat::COMPRESSED_RGBA_S3TC_DXT5_EXT:
         case SizedInternalFormat::COMPRESSED_RGBA_ASTC_4x4:
         case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_4x4:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_5x4:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_5x4:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_5x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_5x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_6x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_6x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_6x6:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_6x6:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x6:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x6:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x8:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x8:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x6:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x6:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x8:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x8:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x10:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x10:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_12x10:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_12x10:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_12x12:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_12x12:
             return FormatDataType::UNKNOWN_OR_COMPRESSED;
 
         default:
@@ -305,6 +331,32 @@ FormatGroup getFormatGroup(SizedInternalFormat internalFormat) noexcept {
         case SizedInternalFormat::COMPRESSED_RGBA_S3TC_DXT5_EXT:
         case SizedInternalFormat::COMPRESSED_RGBA_ASTC_4x4:
         case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_4x4:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_5x4:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_5x4:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_5x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_5x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_6x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_6x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_6x6:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_6x6:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x6:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x6:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x8:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x8:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x6:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x6:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x8:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x8:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x10:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x10:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_12x10:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_12x10:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_12x12:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_12x12:
             return FormatGroup::RGBA;
 
 #if !SNAP_RHI_OS_IOS()
@@ -379,6 +431,32 @@ bool isFormatCompressed(SizedInternalFormat internalFormat) noexcept {
         case SizedInternalFormat::COMPRESSED_RGBA_S3TC_DXT5_EXT:
         case SizedInternalFormat::COMPRESSED_RGBA_ASTC_4x4:
         case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_4x4:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_5x4:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_5x4:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_5x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_5x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_6x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_6x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_6x6:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_6x6:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x6:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x6:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x8:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x8:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x5:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x5:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x6:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x6:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x8:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x8:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x10:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x10:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_12x10:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_12x10:
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_12x12:
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_12x12:
             return true;
 
         default:
@@ -551,6 +629,58 @@ snap::rhi::common::zstring_view toString(SizedInternalFormat internalFormat) noe
             return "COMPRESSED_RGBA_ASTC_4x4";
         case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_4x4:
             return "COMPRESSED_SRGB8_ALPHA8_ASTC_4x4";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_5x4:
+            return "COMPRESSED_RGBA_ASTC_5x4";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_5x4:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_5x4";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_5x5:
+            return "COMPRESSED_RGBA_ASTC_5x5";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_5x5:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_5x5";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_6x5:
+            return "COMPRESSED_RGBA_ASTC_6x5";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_6x5:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_6x5";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_6x6:
+            return "COMPRESSED_RGBA_ASTC_6x6";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_6x6:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_6x6";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x5:
+            return "COMPRESSED_RGBA_ASTC_8x5";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x5:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_8x5";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x6:
+            return "COMPRESSED_RGBA_ASTC_8x6";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x6:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_8x6";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_8x8:
+            return "COMPRESSED_RGBA_ASTC_8x8";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_8x8:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_8x8";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x5:
+            return "COMPRESSED_RGBA_ASTC_10x5";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x5:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_10x5";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x6:
+            return "COMPRESSED_RGBA_ASTC_10x6";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x6:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_10x6";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x8:
+            return "COMPRESSED_RGBA_ASTC_10x8";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x8:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_10x8";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_10x10:
+            return "COMPRESSED_RGBA_ASTC_10x10";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_10x10:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_10x10";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_12x10:
+            return "COMPRESSED_RGBA_ASTC_12x10";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_12x10:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_12x10";
+        case SizedInternalFormat::COMPRESSED_RGBA_ASTC_12x12:
+            return "COMPRESSED_RGBA_ASTC_12x12";
+        case SizedInternalFormat::COMPRESSED_SRGB8_ALPHA8_ASTC_12x12:
+            return "COMPRESSED_SRGB8_ALPHA8_ASTC_12x12";
 #if !SNAP_RHI_OS_IOS()
         case SizedInternalFormat::R16:
             return "R16";
